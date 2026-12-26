@@ -42,6 +42,8 @@ public final class AdPositions {
             "landscape_short_series_pause_ad",
             "short_series_ad",
             "short_series_banner",
+            // 短剧一集播完、切下一集前的「完播贴片」广告（含互动游戏广告）。
+            "play_end_patch_ad",
             "audio_info_flow_ad",
             "audio_patch_ad",
             // 红果推荐流

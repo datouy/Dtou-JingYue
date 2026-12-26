@@ -11,7 +11,7 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Android | [DtouJingYue-v1.0.0.apk](dist/DtouJingYue-v1.0.0.apk) | LSPosed 模块安装包（arm64-v8a，Android 8.0+） |
+| Android | [DtouJingYue-v1.0.1.apk](dist/DtouJingYue-v1.0.1.apk) | LSPosed 模块安装包（arm64-v8a，Android 8.0+） |
 | iPhone | [DtouJingYue-iOS-v1.0.0.zip](dist/DtouJingYue-iOS-v1.0.0.zip) | iOS 过滤包：DNS 描述文件 + Surge/Loon/Stash/Quantumult X/NextDNS/AdGuard 规则 |
 | iPhone（单文件） | [DtouJingYue-AdGuard-DNS.mobileconfig](dist/DtouJingYue-AdGuard-DNS.mobileconfig) | 可直接发到 iPhone 安装的加密 DNS 描述文件 |
 
@@ -28,8 +28,8 @@
 
 ### 安装步骤
 
-1. 安装 [DtouJingYue-v1.0.0.apk](dist/DtouJingYue-v1.0.0.apk)。
-2. 打开桌面上的 **Dtou 静阅**，确认界面能显示四个宿主为“已安装”，并点击 **打开 LSPosed 管理器**。
+1. 安装 [DtouJingYue-v1.0.1.apk](dist/DtouJingYue-v1.0.1.apk)。
+2. 打开桌面上的 **Dtou 静阅**，首次启动会自动尝试打开 LSPosed / Vector 管理器；若系统弹出 root 授权，请允许。之后也可随时点 **打开 LSPosed 管理器** 再次进入。
 3. 在 LSPosed 管理器中启用 **Dtou 静阅**，确认作用域包含：
    - 番茄免费小说 <code>com.dragon.read</code>
    - 番茄畅听 <code>com.xs.fm</code>
@@ -38,17 +38,19 @@
 4. 在 LSPosed 中把该模块的更新/作用域应用后，**强制停止**目标 App，再重新打开。
 5. 后续可在 **Dtou 静阅** 主界面开关各项功能（默认全部开启）。开关在 hook 安装阶段读取，修改后需要再次强制停止目标 App 再打开。
 
-> 如果手机之前安装过临时测试版 1.0.1 / 1.0.2，由于版本已统一回 1.0.0（versionCode 1），需要先卸载一次再安装；从旧 Dtou 1.0.0 或今后使用同一签名密钥的 Dtou 静阅 1.0.0 重打包版本可以直接覆盖安装（见下文）。
+> 1.0.1（versionCode 2）可直接覆盖安装到 1.0.0（versionCode 1）及今后使用同一签名密钥的重打包版本。手机之前安装过的临时测试版 1.0.1 / 1.0.2（旧 versionCode 1）若签名不同，卸载一次再安装即可。
 
 ### Android 功能
 
 - **广告位总闸**：<code>AdConfigManager.checkAdAvailable(position, source)</code> 统一拦截被动广告位；激励 / 金币等用户主动入口保留原流程。
 - **阅读器 / 短剧广告**：阅读流广告行、视频广告、TopView、短剧暂停、短剧中插 / 横屏插入、短剧 banner、引导推广、ReaderAdManager 广告请求。
+- **短剧完播贴片**：一集播完、切下一集前出现的全屏 / 互动广告（`PlayEndPatchAdServiceImpl.enableBackPatchAd` + `ShortVideoBackPatchAdConfig` 双保险）。
 - **开屏 / 全屏广告**：开屏入口、开屏 Activity 视图挂载、品牌 TopView 策略、全屏福利广告管理器。
 - **听书 / 音频广告**：听书信息流 / 贴片开关、音频广告管理器、歌页贴片容器、语音广告让路。
 - **SDK 配置归零**：hook <code>Gson.fromJson</code>，解析出广告配置模型后把广告开关字段置 false。
 - **界面净化**：隐藏 VIP 营销入口、搜索页 AI 入口、红果底部「福利 / 商城」tab、推荐流广告 item。
 - **番茄畅听专属**：畅听广告位总闸、Lynx 广告场景闸门、免时长弹窗、解锁时长弹窗、广告 Activity 拦截、剩余听书时长 / 全天畅听特权放行。
+- **自动打开管理器**：兼容官方 LSPosed（`org.lsposed.manager` 等）、独立安装的管理器，以及 Vector / JingMatrix 分支的寄生式管理器（注入在 `com.android.shell`，通过 `*.LAUNCH_MANAGER` 分类唤起）；普通方式打不开时自动用 root 拉起。
 - **抗升级**：每条 hook 独立解析、独立 try/catch，目标缺失只跳过该条并写日志。
 
 完整 hook 目标见 [docs/HOOKS.md](docs/HOOKS.md)。
@@ -158,7 +160,7 @@ $env:ANDROID_HOME = '<你的 Android SDK 目录>'
 ./gradlew.bat :app:assembleRelease
 ~~~
 
-macOS / Linux 使用 <code>./gradlew :app:assembleRelease</code>，也可以在 Android Studio 打开项目执行 <code>assembleRelease</code>。产物：<code>app/build/outputs/apk/release/app-release.apk</code>；脚本会复制为 <code>dist/DtouJingYue-v1.0.0.apk</code> 并更新 <code>dist/SHA256SUMS.txt</code>。
+macOS / Linux 使用 <code>./gradlew :app:assembleRelease</code>，也可以在 Android Studio 打开项目执行 <code>assembleRelease</code>。产物：<code>app/build/outputs/apk/release/app-release.apk</code>；脚本会复制为 <code>dist/DtouJingYue-v1.0.1.apk</code> 并更新 <code>dist/SHA256SUMS.txt</code>。
 
 ### 签名与跨电脑打包
 
@@ -175,7 +177,7 @@ keyPassword=你的密码
 
 也可以用环境变量 <code>DTOU_KEYSTORE_PATH</code>、<code>DTOU_STORE_PASSWORD</code>、<code>DTOU_KEY_ALIAS</code>、<code>DTOU_KEY_PASSWORD</code>。没有提供密钥时 <code>assembleRelease</code> 会产出未签名 APK，<code>scripts/build.ps1</code> 会报错提示配置。
 
-- 版本号固定为 <code>1.0.0</code>（versionCode <code>1</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用同一私钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装；
+- 当前版本为 <code>1.0.1</code>（versionCode <code>2</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用同一私钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装；
 - 不要把 <code>keystore.properties</code>、keystore 或密码提交到仓库；
 - 该签名密钥曾经随公开仓库暴露过，应视为已泄露。如果发布场景需要防伪造，请生成新的专用密钥；旧用户需要卸载一次再安装新签名包。
 

@@ -36,6 +36,9 @@ public final class DragonAdHooks {
     private static final String EXPERIMENT = "com.dragon.read.reader.ad.experiment.ExperimentUtil";
     private static final String SPLASH_ACTIVITY =
             "com.dragon.read.ad.openingscreenad.OpeningScreenADActivity";
+    /** 短剧一集播完后、下一集开始前展示的「完播贴片」广告（含互动游戏广告）。 */
+    private static final String PLAY_END_PATCH =
+            "com.dragon.read.ad.onestop.playendpatch.PlayEndPatchAdServiceImpl";
 
     private static final int POSITION_LOG_FIRST = 3;
     private static final int POSITION_LOG_EVERY = 200;
@@ -79,6 +82,7 @@ public final class DragonAdHooks {
             installShortSeriesHooks();
             installReaderShortSeriesBannerHook();
             installSeriesGuideHook();
+            installPlayEndPatchHooks();
             installExtraAdGates();
         }
         if (gate) {
@@ -294,6 +298,7 @@ public final class DragonAdHooks {
 
         final String audioManager = "com.dragon.read.component.audio.impl.ui.ad.AudioAdManager";
         RuleKit.booleanRule(hooks, resolver, "audio", audioManager, "checkPatchAdAvailable", false);
+        RuleKit.booleanRule(hooks, resolver, "audio", audioManager, "checkInfoFlowAdAvailable", false);
         RuleKit.booleanRule(hooks, resolver, "audio", audioManager, "checkPatchAdEnable", false);
         RuleKit.booleanRule(hooks, resolver, "audio", audioManager, "checkInfoFlowAdEnable", false);
         RuleKit.booleanRule(hooks, resolver, "audio", audioManager,
@@ -408,6 +413,21 @@ public final class DragonAdHooks {
         hooks.replaceBooleanFalse("series-guide-promotion-enable", enableGate, true);
     }
 
+    // ───────────────────────── 10c. 短剧完播贴片广告 ─────────────────────────
+
+    /**
+     * 红果免费短剧 / 红果免费漫剧：一集播完切下一集前的「完播贴片广告」。
+     * 宿主短剧页会先询问 IPlayEndPatchAdService.enableBackPatchAd()，为 true 才注册广告
+     * View 注入器并发起请求；这里让该总开关恒返回 false。同时 GsonAdConfigHooks 会把
+     * ShortVideoBackPatchAdConfig.enableBackPatchAd 配置字段一并归零，形成双保险。
+     */
+    private void installPlayEndPatchHooks() {
+        hooks.replaceBooleanFalse(
+                "play-end-patch-enable",
+                resolver.findMethod(PLAY_END_PATCH, "enableBackPatchAd"),
+                true);
+    }
+
     // ───────────────────────── 11. 开屏广告 ─────────────────────────
 
     private void installSplashHooks() {
@@ -428,15 +448,39 @@ public final class DragonAdHooks {
                 "splash-ad-natural-view",
                 resolver.findMethod(SPLASH_ACTIVITY, "showNaturalAdView", "android.view.View"),
                 true);
-        hooks.installVoidNoop(
-                "splash-activity-show-ad",
-                resolver.findMethod("com.dragon.read.pages.splash.SplashActivity", "showAd"),
-                true);
-        hooks.replaceBooleanFalse(
-                "splash-brand-topview-strategy",
-                resolver.findMethod("com.dragon.read.ad.splash.BrandTopViewDisplayStrategy",
-                        "c", "com.dragon.read.base.AbsActivity"),
-                true);
+        // 7.5.x 起 showAd 增加了参数，按「类名 + 方法名 + void 返回」定位，忽略混淆参数表。
+        Method showAd = resolver.findMethodIgnoringParams(
+                "com.dragon.read.pages.splash.SplashActivity", "showAd", "void");
+        if (showAd == null) {
+            showAd = resolver.findMethod("com.dragon.read.pages.splash.SplashActivity", "showAd");
+        }
+        hooks.installVoidNoop("splash-activity-show-ad", showAd, true);
+
+        // 品牌开屏 TopView 策略：方法名也随版本变化，按「AbsActivity -> boolean」结构查找。
+        Class<?> brandStrategy = resolver.findClass(
+                "com.dragon.read.ad.splash.BrandTopViewDisplayStrategy");
+        Class<?> absActivity = resolver.findClass("com.dragon.read.base.AbsActivity");
+        Method legacyBrand = absActivity == null ? null : resolver.findMethod(
+                "com.dragon.read.ad.splash.BrandTopViewDisplayStrategy", "c", absActivity);
+        if (legacyBrand != null) {
+            hooks.replaceBooleanFalse("splash-brand-topview-strategy", legacyBrand, true);
+        } else if (brandStrategy != null && absActivity != null) {
+            boolean any = false;
+            for (Method m : brandStrategy.getDeclaredMethods()) {
+                if (m.getParameterCount() == 1 && m.getReturnType() == boolean.class
+                        && absActivity.isAssignableFrom(m.getParameterTypes()[0])) {
+                    m.setAccessible(true);
+                    hooks.replaceBooleanFalse(
+                            "splash-brand-topview-strategy:" + m.getName(), m, true);
+                    any = true;
+                }
+            }
+            if (!any) {
+                hooks.skip("splash-brand-topview-strategy", "AbsActivity boolean gate not found");
+            }
+        } else {
+            hooks.skip("splash-brand-topview-strategy", "strategy or AbsActivity class not found");
+        }
         hooks.replaceBooleanFalse(
                 "splash-enable-series-feed-topview",
                 resolver.findMethod(NS_AD, "enableSeriesFeedTopViewAd"),

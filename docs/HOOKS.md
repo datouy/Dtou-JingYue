@@ -38,6 +38,7 @@
 | `short-series-landscape-insert-ad` | `ExperimentUtil` 读取 `landscapeInsertAdEnable` 的无参 boolean getter | false |
 | `reader-short-series-banner-show` | `v93.d#r()`（R8 后为 `invoke(Object)`） | void no-op |
 | `series-guide-promotion-enable` | `SeriesGuideFloatingView` 所属管理器上的静态 boolean 开关 | false |
+| `play-end-patch-enable` | `com.dragon.read.ad.onestop.playendpatch.PlayEndPatchAdServiceImpl#enableBackPatchAd()` | false（短剧一集播完、切下一集前的完播贴片广告总开关；`GsonAdConfigHooks` 同时归零 `ShortVideoBackPatchAdConfig.enableBackPatchAd`） |
 
 `ExperimentUtil` 的 getter 名是混淆名（曾出现 `p` / `q0` / `s0`），优先用 DexKit 按「读取的字段名」反查，
 DexKit 不可用时回退旧方法名。
@@ -52,6 +53,8 @@ DexKit 不可用时回退旧方法名。
 过滤器规则：
 - `AdPositions.DRAGON_PRESERVED` 中的用户主动激励 / 金币位 → `proceed()`（原流程）；
 - 其它位置（已登记的被动位 + 未登记的宿主新增位）→ 直接返回 false。
+
+已登记的被动位包含短剧完播贴片广告位 `play_end_patch_ad`。
 
 ### 1.4 开屏 / 全屏
 

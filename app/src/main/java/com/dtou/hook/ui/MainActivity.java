@@ -6,10 +6,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +24,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.dtou.hook.Settings;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Dtou 静阅模块界面：模块状态、作用域应用安装情况、功能开关、日志排查说明。
@@ -44,7 +53,25 @@ public final class MainActivity extends Activity {
             {"红果免费漫剧", "com.kylin.read"},
     };
 
+    /** 官方 LSPosed、社区分支以及 Vector 独立安装包的常见包名。 */
+    private static final String[] MANAGER_PACKAGES = {
+            "org.lsposed.manager",
+            "io.github.lsposed.manager",
+            "org.matrix.vector.manager",
+            "org.lsposed.manager.debug",
+    };
+
+    /** Vector / JingMatrix 分支的寄生式管理器：管理器注入在 com.android.shell 中，靠这个 category 唤起。 */
+    private static final String[] VECTOR_CATEGORIES = {
+            "org.matrix.vector.manager.LAUNCH_MANAGER",
+            "org.lsposed.manager.LAUNCH_MANAGER",
+            "io.github.lsposed.manager.LAUNCH_MANAGER",
+    };
+    private static final String VECTOR_HOST = "com.android.shell";
+    private static final String PREF_AUTO_OPENED_VERSION = "manager_auto_opened_version";
+
     private SharedPreferences prefs;
+    private volatile boolean rootLaunchRunning;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -68,6 +95,22 @@ public final class MainActivity extends Activity {
         buildFooter(root);
 
         setContentView(scroll);
+        maybeAutoOpenManager();
+    }
+
+    /** 首次安装或升级后自动尝试打开管理器；之后仍可随时点按钮打开。 */
+    private void maybeAutoOpenManager() {
+        String tag = "unknown";
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long code = android.os.Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode;
+            tag = pi.versionName + ":" + code;
+        } catch (Throwable ignored) {
+        }
+        if (tag.equals(prefs.getString(PREF_AUTO_OPENED_VERSION, ""))) return;
+        prefs.edit().putString(PREF_AUTO_OPENED_VERSION, tag).apply();
+        new Handler(Looper.getMainLooper()).postDelayed(this::openLsposed, 500);
     }
 
     // ───────────────────────── Header ─────────────────────────
@@ -131,9 +174,10 @@ public final class MainActivity extends Activity {
         }
 
         TextView hint = new TextView(this);
-        hint.setText("使用步骤：在 LSPosed 管理器中启用「Dtou 静阅」→ 确认上面的作用域已勾选 → 强制停止目标应用后重新打开。"
+        hint.setText("首次打开会自动尝试进入 LSPosed / Vector 管理器（需要 root 授权时请允许），也可以随时点下面的按钮。"
+                + "在管理器中启用「Dtou 静阅」→ 确认上面的作用域已勾选 → 强制停止目标应用后重新打开。"
                 + "开关默认全部开启，修改后需重启目标应用生效。这里的「已安装」只表示手机装没装对应 App，"
-                + "模块有没有生效请以 LSPosed 管理器为准。");
+                + "模块有没有生效请以管理器为准。");
         hint.setTextSize(12);
         hint.setTextColor(COLOR_TEXT);
         hint.setLineSpacing(0, 1.25f);
@@ -163,30 +207,160 @@ public final class MainActivity extends Activity {
     }
 
     private void openLsposed() {
-        Intent intent = lsposedLaunchIntent();
-        if (intent == null) {
-            Toast.makeText(this, "未找到 LSPosed 管理器，请手动打开", Toast.LENGTH_SHORT).show();
-            return;
+        Intent installed = lsposedLaunchIntent();
+        if (installed != null) {
+            try {
+                startActivity(installed);
+                return;
+            } catch (Throwable ignored) {
+            }
         }
-        try {
-            startActivity(intent);
-        } catch (Throwable t) {
-            Toast.makeText(this, "打开失败：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        // Vector / JingMatrix：管理器不安装成独立 App，而是寄生在 com.android.shell 里。
+        Intent vector = vectorManagerIntent();
+        if (vector != null) {
+            try {
+                startActivity(vector);
+                return;
+            } catch (Throwable ignored) {
+                // 非导出 Activity，普通 App 直接启动会被系统拦截，交给 root 兜底。
+            }
         }
+        launchManagerViaRoot();
     }
 
     /** 先走标准启动入口；部分 LSPosed 版本隐藏了 launcher 入口，再尝试显式组件。 */
     private Intent lsposedLaunchIntent() {
         PackageManager pm = getPackageManager();
-        for (String pkg : new String[]{"org.lsposed.manager", "io.github.lsposed.manager"}) {
+        for (String pkg : MANAGER_PACKAGES) {
             Intent launch = pm.getLaunchIntentForPackage(pkg);
-            if (launch != null) return launch;
-            Intent explicit = new Intent(Intent.ACTION_MAIN);
-            explicit.addCategory(Intent.CATEGORY_LAUNCHER);
-            explicit.setComponent(new ComponentName(pkg, pkg + ".ui.activity.MainActivity"));
-            if (pm.resolveActivity(explicit, 0) != null) return explicit;
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return launch;
+            }
+            for (String activity : new String[]{
+                    ".ui.activity.MainActivity", ".ui.MainActivity", ".MainActivity"}) {
+                Intent explicit = new Intent(Intent.ACTION_MAIN);
+                explicit.addCategory(Intent.CATEGORY_LAUNCHER);
+                explicit.setComponent(new ComponentName(pkg, pkg + activity));
+                if (pm.resolveActivity(explicit, 0) != null) {
+                    explicit.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    return explicit;
+                }
+            }
         }
         return null;
+    }
+
+    /**
+     * Vector 的寄生式管理器入口。Intent 形状与 Vector 自身的 ManagerService#getManagerIntent 一致：
+     * 指向 com.android.shell 的一个 Activity，并带上 <managerPackage>.LAUNCH_MANAGER。
+     * Vector 在 system_server 里拦截 resolveActivity，把这次启动重定向到管理器代码。
+     */
+    private Intent vectorManagerIntent() {
+        PackageManager pm = getPackageManager();
+        List<String> activities = vectorHostActivities(pm);
+        for (String category : VECTOR_CATEGORIES) {
+            for (String activity : activities) {
+                Intent intent = new Intent(Intent.ACTION_MAIN);
+                intent.setComponent(new ComponentName(VECTOR_HOST, activity));
+                intent.addCategory(category);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (pm.resolveActivity(intent, 0) != null) return intent;
+            }
+        }
+        return null;
+    }
+
+    private List<String> vectorHostActivities(PackageManager pm) {
+        List<String> out = new ArrayList<>();
+        try {
+            PackageInfo info = pm.getPackageInfo(VECTOR_HOST, PackageManager.GET_ACTIVITIES);
+            if (info.activities != null) {
+                for (ActivityInfo ai : info.activities) {
+                    if (ai != null && ai.name != null
+                            && (ai.processName == null || VECTOR_HOST.equals(ai.processName))) {
+                        if (!out.contains(ai.name)) out.add(ai.name);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // 不同 Android 版本上 shell 的 Activity 列表可能被裁掉，保留 AOSP 里一直存在的两个兜底。
+        for (String fallback : new String[]{
+                VECTOR_HOST + ".BugreportWarningActivity",
+                VECTOR_HOST + ".HeapDumpActivity"}) {
+            if (!out.contains(fallback)) out.add(fallback);
+        }
+        return out;
+    }
+
+    /**
+     * 管理器入口不在本 App 内，也无法被普通 App 启动（Vector 寄生在 shell 里、非导出）。
+     * 设备已经有 root（LSPosed 的前提），用一次 su 让系统以 root 身份拉起管理器。
+     */
+    private void launchManagerViaRoot() {
+        if (rootLaunchRunning) return;
+        rootLaunchRunning = true;
+        Toast.makeText(this, "正在通过 root 打开 LSPosed / Vector 管理器…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                Process p = new ProcessBuilder("su", "-c", buildRootLaunchScript())
+                        .redirectErrorStream(true).start();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(p.getInputStream()))) {
+                    while (reader.readLine() != null) {
+                        // 读空输出，避免子进程阻塞。
+                    }
+                }
+                ok = p.waitFor(45, TimeUnit.SECONDS) && p.exitValue() == 0;
+                if (!ok) p.destroyForcibly();
+            } catch (Throwable ignored) {
+            }
+            final boolean opened = ok;
+            rootLaunchRunning = false;
+            runOnUiThread(() -> {
+                if (!opened) {
+                    Toast.makeText(MainActivity.this,
+                            "未能自动打开：请下拉通知栏点 LSPosed / Vector 通知，或授予本应用 root 后重试",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "dtou-open-lsposed").start();
+    }
+
+    private String buildRootLaunchScript() {
+        StringBuilder sb = new StringBuilder();
+        List<String> activities = vectorHostActivities(getPackageManager());
+        // Vector / JingMatrix 寄生式管理器（当前及历史包名/分类）。
+        // 只在确实装了 Vector 模块时尝试：否则 root 启动非导出的 shell Activity 会误开
+        // 系统「提交错误报告」界面，并挡住后面真正的管理器启动。
+        sb.append("if [ -d /data/adb/modules/zygisk_vector ]; then\n");
+        for (String category : VECTOR_CATEGORIES) {
+            for (String activity : activities) {
+                sb.append("  am start -a android.intent.action.MAIN -c ").append(category)
+                        .append(" -n ").append(VECTOR_HOST).append('/').append(activity)
+                        .append(" >/dev/null 2>&1 && exit 0\n");
+            }
+        }
+        sb.append("fi\n");
+        // 独立安装的 LSPosed / Vector 管理器（包括桌面图标被隐藏的情况）。
+        for (String pkg : MANAGER_PACKAGES) {
+            sb.append("pm path ").append(pkg).append(" >/dev/null 2>&1 && monkey -p ").append(pkg)
+                    .append(" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && exit 0\n");
+            sb.append("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ")
+                    .append(pkg).append('/').append(pkg).append(".ui.activity.MainActivity")
+                    .append(" >/dev/null 2>&1 && exit 0\n");
+            sb.append("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ")
+                    .append(pkg).append('/').append(pkg).append(".ui.MainActivity")
+                    .append(" >/dev/null 2>&1 && exit 0\n");
+        }
+        // 其他命名变体：在 root 可见的包列表里按关键字兜底。
+        sb.append("for p in $(pm list packages 2>/dev/null | sed 's/^package://' | grep -Ei 'lsposed|matrix[.]vector'); do\n")
+                .append("  monkey -p \"$p\" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && exit 0\n")
+                .append("done\n")
+                .append("exit 1\n");
+        return sb.toString();
     }
 
     // ───────────────────────── 功能开关 ─────────────────────────
@@ -263,7 +437,7 @@ public final class MainActivity extends Activity {
 
     private void buildFooter(LinearLayout root) {
         TextView footer = new TextView(this);
-        String version = "1.0.0";
+        String version = "1.0.1";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             version = pi.versionName;

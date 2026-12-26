@@ -9,6 +9,10 @@
         <package android:name="com.kylin.read" />
         <package android:name="org.lsposed.manager" />
         <package android:name="io.github.lsposed.manager" />
+        <package android:name="org.lsposed.manager.debug" />
+        <!-- Vector / JingMatrix 分支：管理器寄生在 com.android.shell 中，不单独安装。 -->
+        <package android:name="org.matrix.vector.manager" />
+        <package android:name="com.android.shell" />
     </queries>
 
     <application

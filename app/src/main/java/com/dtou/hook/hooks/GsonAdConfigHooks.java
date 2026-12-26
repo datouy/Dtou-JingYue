@@ -44,7 +44,10 @@ public final class GsonAdConfigHooks {
             "enableReaderBanner",
             "readerBannerEnable",
             "audioPatchAdEnable",
-            "enableAudioInfoFlowAd"
+            "enableAudioInfoFlowAd",
+            // 短剧完播贴片广告（一集播完、下一集开始前）：
+            // com.dragon.read.base.ssconfig.model.ShortVideoBackPatchAdConfig
+            "enableBackPatchAd"
     ));
 
     /** 需要置 false 的广告开关字段名（public 字段）。 */
@@ -94,7 +97,8 @@ public final class GsonAdConfigHooks {
             "musicFeedAdEnable",
             "enableMusicFeedAd",
             "musicImmersiveAdEnable",
-            "enableMusicImmersiveAd"
+            "enableMusicImmersiveAd",
+            "enableBackPatchAd"
     ));
 
     private final HookManager hooks;
@@ -215,6 +219,10 @@ public final class GsonAdConfigHooks {
         n += setFalse(model, "shortVideoAdEnable");
         n += setFalse(model, "landscapeInsertAdEnable");
         n += setFalse(model, "enableMultiSeriesFlowAd");
+
+        // 短剧一集播完、切下一集前的完播贴片广告开关（含互动游戏广告）。
+        n += setFalse(getOrCreate(model, "shortVideoBackPatchAdConfig"),
+                "enableBackPatchAd");
 
         // 兜底：在这棵模型图里把其它已登记的广告开关字段也置 false（深度 3，最多 256 个对象）。
         n += sweep(model, 3, new int[]{256});

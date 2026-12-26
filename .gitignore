@@ -7,6 +7,7 @@ dist/*
 app/build/
 *.apk
 !dist/DtouJingYue-v1.0.0.apk
+!dist/DtouJingYue-v1.0.1.apk
 *.jks
 *.keystore
 keystore.properties
