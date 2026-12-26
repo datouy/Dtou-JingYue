@@ -1,0 +1,263 @@
+package com.dtou.hook.hooks;
+
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+
+import com.dtou.hook.ClassResolver;
+import com.dtou.hook.HookManager;
+import com.dtou.hook.ModuleLog;
+
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 红果系（com.phoenix.read / com.kylin.read）View 层净化：
+ *
+ *  1. 推荐流信息流广告 item：挂 RecyclerView#dispatchChildAttached(View)，当 RecyclerView
+ *     id == hap 且 child 子树里含 FrameLayout id == fzp 时，把该 item 设为 GONE + 高度 0，
+ *     并给它运行时的类补一条 onMeasure 后置 hook 把测量高度压成 0（兜底自定义 LayoutManager）。
+ *  2. 底部 tab 栏的「福利」(aqp) /「商城」(aqr)：挂 BottomTabBarLayout#b2(bt5.h)，
+ *     目标 tab 直接不进入底栏。
+ *
+ * 资源 id 名字（hap/fzp/aqp/aqr）是混淆资源名，运行时用 Resources.getIdentifier 解析并缓存；
+ * 解析失败只打一次 WARN，hook 保持直通。
+ */
+public final class HongguoViewHooks {
+
+    private static final String HONGGUO_PACKAGE = "com.phoenix.read";
+    private static final String KYLIN_PACKAGE = "com.kylin.read";
+    private static final String RECYCLERVIEW_CLASS = "androidx.recyclerview.widget.RecyclerView";
+    private static final String BOTTOM_TAB_BAR_LAYOUT_CLASS = "com.dragon.read.widget.BottomTabBarLayout";
+    private static final String TAB_BUTTON_CLASS = "bt5.h";
+
+    private final HookManager hooks;
+    private final ClassResolver resolver;
+    private final ModuleLog log;
+    private final String hostPackage;
+
+    private final IdPairCache feedIdCache = new IdPairCache("hap", "fzp");
+    private final IdPairCache tabIdCache = new IdPairCache("aqp", "aqr");
+    private final Map<String, Integer> hookedMeasureClasses = new ConcurrentHashMap<>();
+
+    public HongguoViewHooks(HookManager hooks, ClassResolver resolver, ModuleLog log,
+                            String hostPackage) {
+        this.hooks = hooks;
+        this.resolver = resolver;
+        this.log = log;
+        this.hostPackage = hostPackage;
+    }
+
+    public void installAll() {
+        if (!HONGGUO_PACKAGE.equals(hostPackage) && !KYLIN_PACKAGE.equals(hostPackage)) {
+            return;
+        }
+        installMainFeedAdHook();
+        installBottomTabHooks();
+    }
+
+    // ───────────────────── 1. 推荐流广告 item ─────────────────────
+
+    private void installMainFeedAdHook() {
+        Class<?> rvClass = resolver.findClass(RECYCLERVIEW_CLASS);
+        if (rvClass == null) {
+            hooks.skip("hongguo-main-feed-ad-hide", "RecyclerView class not found");
+            return;
+        }
+        Method method;
+        try {
+            method = rvClass.getDeclaredMethod("dispatchChildAttached", View.class);
+            method.setAccessible(true);
+        } catch (Throwable t) {
+            hooks.skip("hongguo-main-feed-ad-hide",
+                    "dispatchChildAttached lookup failed: " + t.getClass().getSimpleName());
+            return;
+        }
+        hooks.install("hongguo-main-feed-ad-hide", method, true, chain -> {
+            Object thisObj = chain.getThisObject();
+            Object arg0 = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
+            if (thisObj instanceof View && arg0 instanceof View) {
+                View rv = (View) thisObj;
+                View child = (View) arg0;
+                int[] ids = resolveIds(rv, feedIdCache);
+                if (ids != null && rv.getId() == ids[0]
+                        && hasSelfOrDescendantWithId(child, ids[1], 6)) {
+                    ViewGroup.LayoutParams lp = child.getLayoutParams();
+                    if (lp != null && lp.height != 0) lp.height = 0;
+                    if (child.getVisibility() != View.GONE) child.setVisibility(View.GONE);
+                    ensureMeasureZeroHook(child.getClass());
+                    log.info("blocked main feed ad item: RecyclerView(id=" + feedIdCache.firstName
+                            + ") child holds anchor id=" + feedIdCache.secondName
+                            + ", class=" + child.getClass().getName());
+                }
+            }
+            // 必须放行：adapter / attach 监听器分发不能断。
+            return chain.proceed();
+        });
+    }
+
+    private void ensureMeasureZeroHook(Class<?> cls) {
+        if (hookedMeasureClasses.containsKey(cls.getName())) return;
+        synchronized (hookedMeasureClasses) {
+            if (hookedMeasureClasses.containsKey(cls.getName())) return;
+            Method target = null;
+            Class<?> c = cls;
+            while (c != null && c != View.class) {
+                try {
+                    target = c.getDeclaredMethod("onMeasure", int.class, int.class);
+                    break;
+                } catch (NoSuchMethodException e) {
+                    c = c.getSuperclass();
+                }
+            }
+            if (target == null) {
+                hookedMeasureClasses.put(cls.getName(), 0);
+                log.warn("measure-zero: no onMeasure found on " + cls.getName() + " hierarchy");
+                return;
+            }
+            target.setAccessible(true);
+            hooks.install("hongguo-main-feed-ad-measure-zero:" + cls.getName(), target, true,
+                    chain -> {
+                        Object result = chain.proceed();
+                        Object thisObj = chain.getThisObject();
+                        if (thisObj instanceof View) {
+                            View v = (View) thisObj;
+                            ViewParent p = v.getParent();
+                            View parent = p instanceof View ? (View) p : null;
+                            int[] ids = resolveIds(v, feedIdCache);
+                            if (ids != null && parent != null && parent.getId() == ids[0]
+                                    && hasSelfOrDescendantWithId(v, ids[1], 6)
+                                    && v.getMeasuredHeight() != 0) {
+                                int oldHeight = v.getMeasuredHeight();
+                                setMeasuredDimensionReflectively(v, v.getMeasuredWidth(), 0);
+                                int n = hookedMeasureClasses.merge(cls.getName(), 1,
+                                        Integer::sum);
+                                if (n <= 5 || n % 200 == 0) {
+                                    log.info("measure-zero hit[" + n + "]: " + cls.getName()
+                                            + " height " + oldHeight + "->0");
+                                }
+                            }
+                        }
+                        return result;
+                    });
+            hookedMeasureClasses.put(cls.getName(), 0);
+        }
+    }
+
+    private volatile Method setMeasuredDimensionMethod;
+
+    private void setMeasuredDimensionReflectively(View view, int w, int h) {
+        try {
+            Method m = setMeasuredDimensionMethod;
+            if (m == null) {
+                m = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
+                m.setAccessible(true);
+                setMeasuredDimensionMethod = m;
+            }
+            m.invoke(view, w, h);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ───────────────────── 2. 底部 tab「福利 / 商城」 ─────────────────────
+
+    private void installBottomTabHooks() {
+        Method method = resolver.findMethod(BOTTOM_TAB_BAR_LAYOUT_CLASS, "b2", TAB_BUTTON_CLASS);
+        if (method == null) {
+            hooks.skip("hongguo-bottom-tab-hide", "BottomTabBarLayout#b2 not found");
+            return;
+        }
+        hooks.install("hongguo-bottom-tab-hide", method, true, chain -> {
+            Object arg = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
+            View view = arg == null ? null : getViewReflectively(arg);
+            int[] ids = view == null ? null : resolveIds(view, tabIdCache);
+            if (view != null && ids != null
+                    && (view.getId() == ids[0] || view.getId() == ids[1])) {
+                log.info("blocked bottom tab: "
+                        + (view.getId() == ids[0] ? "welfare(" + tabIdCache.firstName + ")"
+                        : "mall(" + tabIdCache.secondName + ")"));
+                // b2 返回 void：不 proceed 即该 tab 永远不进底栏。
+                return null;
+            }
+            return chain.proceed();
+        });
+    }
+
+    private volatile Method getViewMethod;
+
+    private View getViewReflectively(Object tab) {
+        try {
+            Method m = getViewMethod;
+            if (m == null) {
+                for (Method candidate : tab.getClass().getMethods()) {
+                    if (candidate.getName().equals("getView")
+                            && candidate.getParameterCount() == 0) {
+                        m = candidate;
+                        getViewMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (m == null) return null;
+            Object out = m.invoke(tab);
+            return out instanceof View ? (View) out : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ───────────────────── 资源 id 解析 / 工具 ─────────────────────
+
+    private static final class IdPairCache {
+        final String firstName;
+        final String secondName;
+        volatile int[] value;
+        volatile boolean failed;
+
+        IdPairCache(String firstName, String secondName) {
+            this.firstName = firstName;
+            this.secondName = secondName;
+        }
+    }
+
+    private int[] resolveIds(View view, IdPairCache cache) {
+        int[] cached = cache.value;
+        if (cached != null) return cached;
+        if (cache.failed) return null;
+        synchronized (cache) {
+            if (cache.value != null) return cache.value;
+            if (cache.failed) return null;
+            int first = 0;
+            int second = 0;
+            try {
+                String pkg = view.getContext().getPackageName();
+                first = view.getResources().getIdentifier(cache.firstName, "id", pkg);
+                second = view.getResources().getIdentifier(cache.secondName, "id", pkg);
+                if (first != 0 && second != 0) {
+                    log.info("resolved view ids: " + cache.firstName + "=0x"
+                            + Integer.toHexString(first) + ", " + cache.secondName + "=0x"
+                            + Integer.toHexString(second) + " (package=" + pkg + ")");
+                    int[] ids = new int[]{first, second};
+                    cache.value = ids;
+                    return ids;
+                }
+            } catch (Throwable ignored) {
+            }
+            cache.failed = true;
+            log.warn("view id lookup failed: " + cache.firstName + "=" + first + " "
+                    + cache.secondName + "=" + second + "; hook stays passive");
+            return null;
+        }
+    }
+
+    private boolean hasSelfOrDescendantWithId(View v, int target, int maxDepth) {
+        if (v.getId() == target) return true;
+        if (maxDepth <= 0 || !(v instanceof ViewGroup)) return false;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            if (hasSelfOrDescendantWithId(g.getChildAt(i), target, maxDepth - 1)) return true;
+        }
+        return false;
+    }
+}

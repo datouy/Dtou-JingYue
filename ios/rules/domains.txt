@@ -1,0 +1,25 @@
+# Dtou 静阅 iOS 域名过滤清单（基础版）
+# 用途：NextDNS Denylist / AdGuard Home / 其他支持域名后缀过滤的 DNS 工具。
+# 说明：一行一个域名，按域名后缀生效。仅拦截广告/跟踪网络域名，不拦截
+#       fqnovel.com、zijieapi.com 等主站 API 域名，否则会影响登录、内容和播放。
+# 规则筛选自 AdGuard Mobile Ads / AdGuard DNS Filter（GPL-3.0），见 NOTICE.md。
+
+# ── 字节跳动 / 穿山甲（Pangle）广告网络 ─────────────────────────────
+ad.zijieapi.com
+pglstatp-toutiao.com
+frontier100-toutiao-lf.fqnovel.com
+pangle.io
+pangle-b.io
+analytics.pangle-ads.com
+pangolin-sdk-toutiao.com
+pangolin-sdk-toutiao-b.com
+api-access.pangolin-sdk-toutiao1.com
+pangolin16.sgsnssdk.com
+pangolin16.isnssdk.com
+tiktokpangle.us
+lf-static.tiktokpangle-cdn-us.com
+sf16-static.i18n-pglstatp.com
+
+# ── 腾讯广点通广告素材域名（第三方广告 SDK 兜底）────────────────────
+qzs.gdtimg.com
+adsmind.gdtimg.com

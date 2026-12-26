@@ -1,0 +1,29 @@
+! Title: Dtou 静阅 - 字节跳动 / 穿山甲广告域名（基础版）
+! Description: 适用于 AdGuard Home / AdGuard DNS 用户规则 / AdGuard Pro 的 DNS 过滤规则。
+! 仅拦截广告网络子域名，不拦截主站 API；如影响使用请停用本规则。
+! 规则筛选自 AdGuard Mobile Ads 与 AdGuard DNS Filter（GPL-3.0），见 NOTICE.md。
+!
+! ── 字节跳动 / 穿山甲（Pangle）广告网络 ─────────────────────────────
+||ad.zijieapi.com^
+||ads*-normal*.zijieapi.com^
+||ads*-normal-*.zijieapi.com^
+||ads*-normal-lq.zijieapi.com^
+||pglstatp-toutiao.com^
+||frontier100-toutiao-lf.fqnovel.com^
+||pangle.io^
+||pangle-b.io^
+||analytics.pangle-ads.com^
+||pangolin-sdk-toutiao.com^
+||pangolin-sdk-toutiao-b.com^
+||api-access.pangolin-sdk-toutiao1.com^
+||pangolin16.sgsnssdk.com^
+||pangolin*.sgsnssdk.com^
+||pangolin16.isnssdk.com^
+||tiktokpangle.us^
+||api16-access-ttp*.tiktokpangle-b.us^
+||lf-static.tiktokpangle-cdn-us.com^
+||sf16-static.i18n-pglstatp.com^
+!
+! ── 腾讯广点通广告素材域名（第三方广告 SDK 兜底）────────────────────
+||qzs.gdtimg.com^
+||adsmind.gdtimg.com^

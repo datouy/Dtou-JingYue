@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>PayloadContent</key>
+    <array>
+        <dict>
+            <key>DNSSettings</key>
+            <dict>
+                <key>DNSProtocol</key>
+                <string>HTTPS</string>
+                <key>ServerURL</key>
+                <string>https://dns.adguard-dns.com/dns-query</string>
+            </dict>
+            <key>PayloadDescription</key>
+            <string>使用 AdGuard DNS 加密 DNS 过滤广告与跟踪域名</string>
+            <key>PayloadDisplayName</key>
+            <string>AdGuard DNS（加密 DNS）</string>
+            <key>PayloadIdentifier</key>
+            <string>com.dtou.jingyue.dns.payload</string>
+            <key>PayloadType</key>
+            <string>com.apple.dnsSettings.managed</string>
+            <key>PayloadUUID</key>
+            <string>700787CE-C832-44F8-8256-0D93236F379F</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+        </dict>
+    </array>
+    <key>PayloadDescription</key>
+    <string>Dtou 静阅 iOS 版本：通过系统级加密 DNS 过滤广告与跟踪域名。仅做域名层过滤，无法做到 Android LSPosed 进程内拦截的效果；如影响正常使用，可在“设置 → 通用 → VPN 与设备管理”中移除。</string>
+    <key>PayloadDisplayName</key>
+    <string>Dtou 静阅 - AdGuard 加密 DNS 过滤</string>
+    <key>PayloadIdentifier</key>
+    <string>com.dtou.jingyue.ios.dns</string>
+    <key>PayloadOrganization</key>
+    <string>Dtou 静阅</string>
+    <key>PayloadRemovalDisallowed</key>
+    <false/>
+    <key>PayloadType</key>
+    <string>Configuration</string>
+    <key>PayloadUUID</key>
+    <string>A980F405-8484-4C43-BC56-BB71F7A0D6C2</string>
+    <key>PayloadVersion</key>
+    <integer>1</integer>
+</dict>
+</plist>

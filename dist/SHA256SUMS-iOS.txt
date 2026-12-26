@@ -1,0 +1,2 @@
+58cd5e32bdca1d3c22049997337fcbf2d3005f5c8fc54320b856bb062afd3ae5  DtouJingYue-iOS-v1.0.0.zip
+740ceef573514a2ef1dd4de3677ff308b1ac4c68b1448eb2f96b29d2c4b4ebed  DtouJingYue-AdGuard-DNS.mobileconfig
