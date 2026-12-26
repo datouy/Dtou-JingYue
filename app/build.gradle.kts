@@ -1,6 +1,24 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
+
+// 签名密钥不随仓库发布。构建者可任选一种方式在本地提供：
+//   1) 项目根目录 keystore.properties（已 gitignore）；
+//   2) 环境变量 DTOU_KEYSTORE_PATH / DTOU_STORE_PASSWORD / DTOU_KEY_ALIAS / DTOU_KEY_PASSWORD。
+val localSigningProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) FileInputStream(f).use { load(it) }
+}
+fun signingValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: localSigningProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val localKeystoreFile = signingValue("DTOU_KEYSTORE_PATH", "storeFile")
+    ?.let { rootProject.file(it) }
+val hasLocalKeystore = localKeystoreFile != null && localKeystoreFile.exists()
 
 android {
     namespace = "com.dtou.hook"
@@ -21,19 +39,20 @@ android {
     }
 
     signingConfigs {
-        // 固定项目签名：密钥随项目保存，任何电脑 / Android Studio / CI 打出来的 APK
-        // 签名一致，用户才能直接覆盖安装后续重新打包的版本。不要删除或重新生成此文件。
-        create("project") {
-            storeFile = rootProject.file("signing/dtou-jingyue.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        // 只有本机/CI 私密提供了密钥时才启用项目签名；仓库本身不含任何 keystore。
+        if (hasLocalKeystore) {
+            create("project") {
+                storeFile = localKeystoreFile
+                storePassword = signingValue("DTOU_STORE_PASSWORD", "storePassword")
+                keyAlias = signingValue("DTOU_KEY_ALIAS", "keyAlias")
+                keyPassword = signingValue("DTOU_KEY_PASSWORD", "keyPassword")
+            }
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("project")
+            if (hasLocalKeystore) signingConfig = signingConfigs.getByName("project")
         }
         release {
             isMinifyEnabled = true
@@ -42,8 +61,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // 所有机器统一使用项目内的固定签名，保证跨电脑打出的 APK 可互相覆盖安装。
-            signingConfig = signingConfigs.getByName("project")
+            // 未提供密钥时不签名（产出 unsigned APK）；提供同一私钥即可打出同签名升级包。
+            if (hasLocalKeystore) signingConfig = signingConfigs.getByName("project")
         }
     }
 

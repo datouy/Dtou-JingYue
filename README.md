@@ -38,7 +38,7 @@
 4. 在 LSPosed 中把该模块的更新/作用域应用后，**强制停止**目标 App，再重新打开。
 5. 后续可在 **Dtou 静阅** 主界面开关各项功能（默认全部开启）。开关在 hook 安装阶段读取，修改后需要再次强制停止目标 App 再打开。
 
-> 如果手机之前安装过临时测试版 1.0.1 / 1.0.2，由于版本已统一回 1.0.0（versionCode 1），需要先卸载一次再安装；从旧 Dtou 1.0.0 或今后的 Dtou 静阅 1.0.0 重打包版本可以直接覆盖安装（签名已固定，见下文）。
+> 如果手机之前安装过临时测试版 1.0.1 / 1.0.2，由于版本已统一回 1.0.0（versionCode 1），需要先卸载一次再安装；从旧 Dtou 1.0.0 或今后使用同一签名密钥的 Dtou 静阅 1.0.0 重打包版本可以直接覆盖安装（见下文）。
 
 ### Android 功能
 
@@ -160,12 +160,24 @@ $env:ANDROID_HOME = '<你的 Android SDK 目录>'
 
 macOS / Linux 使用 <code>./gradlew :app:assembleRelease</code>，也可以在 Android Studio 打开项目执行 <code>assembleRelease</code>。产物：<code>app/build/outputs/apk/release/app-release.apk</code>；脚本会复制为 <code>dist/DtouJingYue-v1.0.0.apk</code> 并更新 <code>dist/SHA256SUMS.txt</code>。
 
-### 固定签名与跨电脑打包
+### 签名与跨电脑打包
 
-项目内置固定签名密钥 [signing/dtou-jingyue.keystore](signing/dtou-jingyue.keystore)（证书 SHA-256：<code>BC:E1:6C:79:BC:B7:BF:BC:E4:09:9E:D9:9F:EF:E3:DF:37:3A:8F:43:24:C9:54:EE:F5:92:4D:8F:94:72:20:B5</code>），[app/build.gradle.kts](app/build.gradle.kts) 的 debug / release 构建都读取该密钥，不再使用每台电脑各自生成的 <code>~/.android/debug.keystore</code>。
+签名密钥不随公开仓库分发（仓库内没有任何 keystore / jks 文件）。要构建可覆盖安装的正式包，构建者需要在本地或 CI 私密保存同一把 keystore（已发布 APK 的证书 SHA-256：<code>BC:E1:6C:79:BC:B7:BF:BC:E4:09:9E:D9:9F:EF:E3:DF:37:3A:8F:43:24:C9:54:EE:F5:92:4D:8F:94:72:20:B5</code>）。
 
-- 分享或迁移项目时必须保留 <code>signing/dtou-jingyue.keystore</code>，不要删除或重新生成；
-- 版本号固定为 <code>1.0.0</code>（versionCode <code>1</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用该密钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装。
+在项目根目录创建 <code>keystore.properties</code>（已被 gitignore，不会提交）：
+
+~~~properties
+storeFile=/absolute/path/to/dtou-jingyue.keystore
+storePassword=你的密码
+keyAlias=androiddebugkey
+keyPassword=你的密码
+~~~
+
+也可以用环境变量 <code>DTOU_KEYSTORE_PATH</code>、<code>DTOU_STORE_PASSWORD</code>、<code>DTOU_KEY_ALIAS</code>、<code>DTOU_KEY_PASSWORD</code>。没有提供密钥时 <code>assembleRelease</code> 会产出未签名 APK，<code>scripts/build.ps1</code> 会报错提示配置。
+
+- 版本号固定为 <code>1.0.0</code>（versionCode <code>1</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用同一私钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装；
+- 不要把 <code>keystore.properties</code>、keystore 或密码提交到仓库；
+- 该签名密钥曾经随公开仓库暴露过，应视为已泄露。如果发布场景需要防伪造，请生成新的专用密钥；旧用户需要卸载一次再安装新签名包。
 
 ### iPhone 过滤包
 
@@ -187,7 +199,7 @@ Dtou-JingYue/
 │  ├─ rules/                         iOS 域名 / 代理规则
 │  ├─ build-ios.ps1                  iOS 过滤包打包脚本
 │  └─ README.md                      iPhone 使用与限制说明
-├─ signing/dtou-jingyue.keystore     固定签名密钥（勿删）
+├─ keystore.properties              本地签名配置（自行创建、已忽略，不提交）
 ├─ dist/                             已打包的 APK / iOS 过滤包 / 校验值
 ├─ scripts/build.ps1                 Android 一键构建脚本
 ├─ docs/HOOKS.md                     Android hook 目标清单

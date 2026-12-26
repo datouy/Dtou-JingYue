@@ -9,7 +9,8 @@ app/build/
 !dist/DtouJingYue-v1.0.0.apk
 *.jks
 *.keystore
-!signing/dtou-jingyue.keystore
+keystore.properties
+signing/
 !dist/DtouJingYue-iOS-v1.0.0.zip
 !dist/DtouJingYue-AdGuard-DNS.mobileconfig
 !dist/SHA256SUMS.txt

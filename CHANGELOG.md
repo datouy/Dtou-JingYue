@@ -15,8 +15,8 @@
 - 模块界面：作用域应用安装情况、功能开关、日志排查说明；远程偏好 `jingyue_settings`。
 - 修复 Android 11+（targetSdk 35）缺少 `<queries>` 导致的包可见性问题：
   目标应用误报「未安装」、点击「打开 LSPosed 管理器」始终提示找不到管理器。
-- 固定项目签名 `signing/dtou-jingyue.keystore`：在任何电脑 / Android Studio / CI 上重新打包，
-  APK 签名保持一致，可直接互相覆盖安装。
+- 签名密钥不随公开仓库提交：构建时从本地未跟踪的 `keystore.properties` 或环境变量读取；
+  只要构建者持有同一私钥，在任何电脑 / Android Studio / CI 上重新打包的 APK 即可互相覆盖安装。
 - 新增 iOS 系统级 DNS / 域名过滤包（`ios/` 与 `dist/DtouJingYue-iOS-v1.0.0.zip`）：
   未越狱 iPhone 可安装 AdGuard 加密 DNS 描述文件，或使用 NextDNS / AdGuard Home / Surge / Loon /
   Stash / Quantumult X 规则；仅做域名层过滤，不等同于 Android LSPosed 进程内拦截。

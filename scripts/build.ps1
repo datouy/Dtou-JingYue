@@ -9,6 +9,19 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
+$localProps = Join-Path $root 'keystore.properties'
+$keystorePath = $env:DTOU_KEYSTORE_PATH
+if (-not $keystorePath -and (Test-Path -LiteralPath $localProps)) {
+    $storeLine = Get-Content -LiteralPath $localProps -Encoding UTF8 | Where-Object { $_ -match '^\s*storeFile\s*=' } | Select-Object -First 1
+    if ($storeLine) { $keystorePath = ($storeLine -replace '^\s*storeFile\s*=', '').Trim() }
+}
+if (-not $keystorePath) {
+    throw "未配置签名密钥：请把 keystore 放在仓库外，并在项目根目录创建未跟踪的 keystore.properties，或设置 DTOU_KEYSTORE_PATH（见 README）。"
+}
+if (-not (Test-Path -LiteralPath $keystorePath)) {
+    throw "签名密钥文件不存在：$keystorePath"
+}
+
 if (-not $env:JAVA_HOME -and (Test-Path 'F:\environment\Java\jdk-17')) {
     $env:JAVA_HOME = 'F:\environment\Java\jdk-17'
 }
