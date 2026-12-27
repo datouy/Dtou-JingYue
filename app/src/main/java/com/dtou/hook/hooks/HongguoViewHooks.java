@@ -8,9 +8,12 @@ import com.dtou.hook.ClassResolver;
 import com.dtou.hook.HookManager;
 import com.dtou.hook.ModuleLog;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 红果系（com.phoenix.read / com.kylin.read）View 层净化：
@@ -20,6 +23,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *     并给它运行时的类补一条 onMeasure 后置 hook 把测量高度压成 0（兜底自定义 LayoutManager）。
  *  2. 底部 tab 栏的「福利」(aqp) /「商城」(aqr)：挂 BottomTabBarLayout#b2(bt5.h)，
  *     目标 tab 直接不进入底栏。
+ *  3. 红果短剧详情页的「剧同款好物 / 红果优选」电商推荐：把 AB 配置中的
+ *     PlayletSameProductStragegy.toolEnable 压成 false，让旧版 View 详情页和 KMP 详情页
+ *     都不注册该模块。该卡片不走广告 SDK，也不一定命中 checkAdAvailable，
+ *     所以必须单独关掉业务开关。
  *
  * 资源 id 名字（hap/fzp/aqp/aqr）是混淆资源名，运行时用 Resources.getIdentifier 解析并缓存；
  * 解析失败只打一次 WARN，hook 保持直通。
@@ -31,6 +38,12 @@ public final class HongguoViewHooks {
     private static final String RECYCLERVIEW_CLASS = "androidx.recyclerview.widget.RecyclerView";
     private static final String BOTTOM_TAB_BAR_LAYOUT_CLASS = "com.dragon.read.widget.BottomTabBarLayout";
     private static final String TAB_BUTTON_CLASS = "bt5.h";
+    private static final String SS_CONFIG_MGR = "com.dragon.read.base.ssconfig.SsConfigMgr";
+    private static final String SAME_PRODUCT_CONFIG =
+            "com.dragon.read.component.shortvideo.impl.seriesdetail.ecom.relateproduct."
+                    + "PlayletSameProductStragegy";
+    private static final String SAME_PRODUCT_COMPANION = SAME_PRODUCT_CONFIG + "$a";
+    private static final String SAME_PRODUCT_AB_KEY = "playlet_same_product_stragegy_v679";
 
     private final HookManager hooks;
     private final ClassResolver resolver;
@@ -40,6 +53,9 @@ public final class HongguoViewHooks {
     private final IdPairCache feedIdCache = new IdPairCache("hap", "fzp");
     private final IdPairCache tabIdCache = new IdPairCache("aqp", "aqr");
     private final Map<String, Integer> hookedMeasureClasses = new ConcurrentHashMap<>();
+    private volatile Field sameProductToolEnableField;
+    private volatile Constructor<?> sameProductFalseCtor;
+    private final AtomicBoolean sameProductReported = new AtomicBoolean(false);
 
     public HongguoViewHooks(HookManager hooks, ClassResolver resolver, ModuleLog log,
                             String hostPackage) {
@@ -55,6 +71,7 @@ public final class HongguoViewHooks {
         }
         installMainFeedAdHook();
         installBottomTabHooks();
+        installRelateProductOffHooks();
     }
 
     // ───────────────────── 1. 推荐流广告 item ─────────────────────
@@ -205,6 +222,108 @@ public final class HongguoViewHooks {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    // ───────────────────── 3. 「剧同款好物 / 红果优选」电商推荐 ─────────────────────
+
+    /**
+     * 红果 7.5.1.32 的详情页把商品推荐作为电商业务模块下发，展示的是商品卡而不是
+     * checkAdAvailable 控制的广告位。所有旧版/KMP 详情页调用最终都会读取
+     * PlayletSameProductStragegy.toolEnable；这里在 AB 返回值上把它改为 false。
+     *
+     * 主路径：SsConfigMgr.getABValue("playlet_same_product_stragegy_v679", default)。
+     * 兜底：PlayletSameProductStragegy 的 Kotlin companion 访问器 a()，防止宿主
+     * 绕过 SsConfigMgr 或缓存了旧对象。
+     */
+    private void installRelateProductOffHooks() {
+        Method abRead = resolver.findMethod(SS_CONFIG_MGR, "getABValue", "String", "Object");
+        Method companionRead = resolver.findMethodIgnoringParams(
+                SAME_PRODUCT_COMPANION, "a", SAME_PRODUCT_CONFIG);
+
+        if (abRead == null && companionRead == null) {
+            hooks.skip("hongguo-relate-product-off", "same-product config accessors not found");
+            return;
+        }
+        if (abRead != null) {
+            hooks.install("hongguo-relate-product-off:ab", abRead, true, chain -> {
+                Object result = chain.proceed();
+                Object key = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
+                if (SAME_PRODUCT_AB_KEY.equals(key)) {
+                    result = forceSameProductOff(result);
+                }
+                return result;
+            });
+        }
+        if (companionRead != null) {
+            hooks.install("hongguo-relate-product-off:companion", companionRead, true, chain -> {
+                Object result = chain.proceed();
+                result = forceSameProductOff(result);
+                return result;
+            });
+        }
+    }
+
+    private Object forceSameProductOff(Object config) {
+        if (config == null) return null;
+        try {
+            Field field = sameProductToolEnableField;
+            if (field == null || !field.getDeclaringClass().isInstance(config)) {
+                field = findField(config.getClass(), "toolEnable");
+                if (field == null || field.getType() != boolean.class) {
+                    return newDisabledSameProductConfig(config);
+                }
+                field.setAccessible(true);
+                sameProductToolEnableField = field;
+            }
+            if (field.getBoolean(config)) {
+                field.setBoolean(config, false);
+                if (sameProductReported.compareAndSet(false, true)) {
+                    log.info("disabled Hongguo same-product commerce: toolEnable=false ("
+                            + config.getClass().getName() + ")");
+                }
+            }
+            return config;
+        } catch (Throwable t) {
+            Object replacement = newDisabledSameProductConfig(config);
+            if (replacement != null) {
+                return replacement;
+            }
+            if (sameProductReported.compareAndSet(false, true)) {
+                log.warn("disable same-product commerce failed: "
+                        + t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+            return config;
+        }
+    }
+
+    /** 修改 final 字段失败时的无副作用兜底：构造同类型、toolEnable=false 的新配置。 */
+    private Object newDisabledSameProductConfig(Object original) {
+        try {
+            Constructor<?> ctor = sameProductFalseCtor;
+            if (ctor == null || !ctor.getDeclaringClass().isInstance(original)) {
+                ctor = original.getClass().getDeclaredConstructor(boolean.class);
+                ctor.setAccessible(true);
+                sameProductFalseCtor = ctor;
+            }
+            Object replacement = ctor.newInstance(false);
+            if (sameProductReported.compareAndSet(false, true)) {
+                log.info("disabled Hongguo same-product commerce: replacement toolEnable=false ("
+                        + original.getClass().getName() + ")");
+            }
+            return replacement;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Field findField(Class<?> type, String name) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
     }
 
     // ───────────────────── 资源 id 解析 / 工具 ─────────────────────

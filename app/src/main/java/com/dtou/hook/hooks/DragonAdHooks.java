@@ -39,6 +39,13 @@ public final class DragonAdHooks {
     /** 短剧一集播完后、下一集开始前展示的「完播贴片」广告（含互动游戏广告）。 */
     private static final String PLAY_END_PATCH =
             "com.dragon.read.ad.onestop.playendpatch.PlayEndPatchAdServiceImpl";
+    /**
+     * 红果短剧专用免广告权益（7.5.1.32 混淆名 b）。
+     * i(String) / j(String) 判断当前剧是否免广，h() 判断全局免广版本；
+     * 短剧中插的请求回包、缓存消费、横屏中插和完播贴片展示前都会查这里。
+     */
+    private static final String SHORT_SERIES_PRIVILEGE =
+            "com.dragon.read.ad.shortseries.privilege.b";
 
     private static final int POSITION_LOG_FIRST = 3;
     private static final int POSITION_LOG_EVERY = 200;
@@ -599,6 +606,17 @@ public final class DragonAdHooks {
                 "com.dragon.read.component.NsAdDependImpl", "audioIsAdFree", true);
         RuleKit.booleanRule(hooks, resolver, "entitlement",
                 "com.dragon.read.ad.util.AdUtil", "readerIsAdFree", true);
+
+        // 红果系专用：命中短剧免广权益后，OneStop 会主动丢弃广告回包和缓存，
+        // 不会创建 ShortSeriesAdOneStopView，也不需要等广告出现后再跳过。
+        if (isHongguoFamily()) {
+            RuleKit.booleanRule(hooks, resolver, "entitlement-short-series",
+                    SHORT_SERIES_PRIVILEGE, "i", true);
+            RuleKit.booleanRule(hooks, resolver, "entitlement-short-series",
+                    SHORT_SERIES_PRIVILEGE, "j", true);
+            RuleKit.booleanRule(hooks, resolver, "entitlement-short-series",
+                    SHORT_SERIES_PRIVILEGE, "h", true);
+        }
     }
 
     // ───────────────────────── 15. 附加闸门（跨版本规则表） ─────────────────────────

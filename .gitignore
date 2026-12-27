@@ -8,6 +8,13 @@ app/build/
 *.apk
 !dist/DtouJingYue-v1.0.0.apk
 !dist/DtouJingYue-v1.0.1.apk
+!dist/DtouJingYue-v1.0.2.apk
+!dist/DtouJingYue-v1.0.3.apk
+!dist/DtouJingYue-v1.0.4.apk
+!dist/DtouJingYue-NoRoot-v1.0.4.apk
+!dist/DtouJingYue-iOS-v1.0.4.zip
+!dist/DtouJingYue-Android-NoRoot-v1.0.4.zip
+!dist/DtouJingYue-Release-v1.0.4.zip
 *.jks
 *.keystore
 keystore.properties
@@ -16,5 +23,10 @@ signing/
 !dist/DtouJingYue-AdGuard-DNS.mobileconfig
 !dist/SHA256SUMS.txt
 !dist/SHA256SUMS-iOS.txt
+!dist/DtouJingYue-Android-NoRoot-v1.0.0.zip
+!dist/SHA256SUMS-Android-NoRoot.txt
+!dist/DtouJingYue-NoRoot-v1.0.0.apk
+!dist/SHA256SUMS-NoRoot.txt
+!dist/SHA256SUMS-All.txt
 captures/
 .DS_Store

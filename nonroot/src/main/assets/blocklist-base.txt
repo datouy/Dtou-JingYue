@@ -1,0 +1,37 @@
+# Dtou JingYue - Android no-root domain blocklist for RethinkDNS
+# One domain per line. Independent ad/tracking domains only; first-party app APIs
+# such as snssdk.com, fqnovel.com and zijieapi.com are intentionally not blocked.
+# Rules derive from AdGuard Mobile Ads / AdGuard DNS Filter (GPL-3.0); see NOTICE.md.
+
+# ByteDance / Pangle ad networks
+ad.zijieapi.com
+ads.zijieapi.com
+ads3-normal.zijieapi.com
+ads3-normal-hl.zijieapi.com
+ads3-normal-lf.zijieapi.com
+ads3-normal-lq.zijieapi.com
+ads5-normal.zijieapi.com
+ads5-normal-hl.zijieapi.com
+ads5-normal-lf.zijieapi.com
+ads5-normal-lq.zijieapi.com
+pglstatp-toutiao.com
+frontier100-toutiao-lf.fqnovel.com
+pangle.io
+pangle-b.io
+analytics.pangle-ads.com
+pangolin-sdk-toutiao.com
+pangolin-sdk-toutiao-b.com
+api-access.pangolin-sdk-toutiao1.com
+pangolin16.sgsnssdk.com
+pangolin16.isnssdk.com
+tiktokpangle.us
+lf-static.tiktokpangle-cdn-us.com
+sf16-static.i18n-pglstatp.com
+
+# Oceanengine ad landing / lead endpoints
+ad.oceanengine.com
+leads.oceanengine.com
+
+# Tencent GDT ad creative domains
+qzs.gdtimg.com
+adsmind.gdtimg.com

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dtou 静阅 · 免 Root</string>
+    <string name="accessibility_label">Dtou 广告页自动上滑</string>
+    <string name="accessibility_description">仅识别红果免费短剧的「上滑继续观看短剧」和倒计时提示，并在允许后自动上滑跳过广告页。不读取其他应用，不截图。</string>
+</resources>

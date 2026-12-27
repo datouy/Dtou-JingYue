@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "JingYue"
 include(":app")
+include(":nonroot")

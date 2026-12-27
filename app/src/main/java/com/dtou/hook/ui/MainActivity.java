@@ -437,7 +437,7 @@ public final class MainActivity extends Activity {
 
     private void buildFooter(LinearLayout root) {
         TextView footer = new TextView(this);
-        String version = "1.0.1";
+        String version = "1.0.4";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             version = pi.versionName;
