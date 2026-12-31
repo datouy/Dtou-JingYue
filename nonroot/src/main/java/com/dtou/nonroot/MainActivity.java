@@ -109,7 +109,7 @@ public final class MainActivity extends Activity {
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
         root.addView(text("Dtou 静阅", 29, COLOR_TEXT, true));
-        TextView subtitle = text("免 Root · 增强域名过滤 + 可选自动上滑", 15, COLOR_PRIMARY, true);
+        TextView subtitle = text("免 Root · 深度广告拦截 + 零感自动看护", 15, COLOR_PRIMARY, true);
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         subtitleLp.topMargin = dp(4);
@@ -138,7 +138,7 @@ public final class MainActivity extends Activity {
         root.addView(toggleButton, buttonLp);
 
         TextView firstTip = text(
-                "首次开启时允许 Android 的 VPN 连接请求。状态栏出现 VPN 图标即表示过滤运行中；它只接管 DNS 规则涉及的本机查询。",
+                "首次开启允许 VPN 授权即可。顶部出现钥匙/VPN 图标表示过滤正在工作；它只接管红果/番茄的流量，不影响微信等其他 App。",
                 13, COLOR_SUBTEXT, false);
         firstTip.setLineSpacing(0, 1.18f);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
@@ -147,8 +147,8 @@ public final class MainActivity extends Activity {
         root.addView(firstTip, tipLp);
 
         LinearLayout statsCard = card();
-        statsCard.addView(text("运行效果", 17, COLOR_TEXT, true));
-        statsView = text("DNS 查询 0 次 · 已拦截 0 次", 14, COLOR_TEXT, true);
+        statsCard.addView(text("实时拦截统计", 17, COLOR_TEXT, true));
+        statsView = text("已拦截广告请求 0 次", 14, COLOR_TEXT, true);
         LinearLayout.LayoutParams statsLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         statsLp.topMargin = dp(10);
@@ -161,10 +161,10 @@ public final class MainActivity extends Activity {
         addCard(root, statsCard, dp(18));
 
         LinearLayout enhancedCard = card();
-        enhancedCard.addView(text("规则强度", 17, COLOR_TEXT, true));
+        enhancedCard.addView(text("过滤模式", 17, COLOR_TEXT, true));
         enhancedSwitch = new Switch(this);
         enhancedSwitch.setAllCaps(false);
-        enhancedSwitch.setText("启用增强规则（推荐）");
+        enhancedSwitch.setText("深度防绕过过滤（推荐常开）");
         enhancedSwitch.setTextSize(15);
         enhancedSwitch.setTextColor(COLOR_TEXT);
         enhancedSwitch.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
@@ -173,9 +173,8 @@ public final class MainActivity extends Activity {
         switchLp.topMargin = dp(8);
         enhancedCard.addView(enhancedSwitch, switchLp);
         enhancedCard.addView(sectionBody(
-                "基础规则 " + baseDomains + " 条，专注番茄/红果常见广告域；增强规则额外 "
-                        + extendedDomains + " 条，来自 AdGuard 移动/中文过滤列表，覆盖更多广告与跟踪域名。\n\n"
-                        + "增强规则已默认开启。若遇到极少数 App 无法登录或加载，请先关闭增强规则；不需要卸载。"));
+                "只接管红果/番茄 App 的网络流量（不影响微信等其他应用），同时拦截广告域名请求和 TLS 广告直连（SNI 嗅探）。\n\n"
+                        + "正片视频 CDN 与主站接口已内置白名单保护，优先保障视频秒开和流畅播放。"));
         updatingSwitch = true;
         enhancedSwitch.setChecked(prefs.getBoolean(DtouVpnService.PREF_ENHANCED, true));
         updatingSwitch = false;
@@ -191,15 +190,16 @@ public final class MainActivity extends Activity {
         addCard(root, enhancedCard, dp(14));
 
         LinearLayout autoSkip = card();
-        autoSkip.addView(text("红果广告页自动上滑（可选辅助）", 17, COLOR_TEXT, true));
-        skipStatusView = text("自动跳过未开启", 14, COLOR_IDLE, true);
+        autoSkip.addView(text("零感广告看护（强烈建议开启）", 17, COLOR_TEXT, true));
+        skipStatusView = text("自动看护未开启", 14, COLOR_IDLE, true);
         LinearLayout.LayoutParams skipStatusLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         skipStatusLp.topMargin = dp(10);
         autoSkip.addView(skipStatusView, skipStatusLp);
         autoSkip.addView(sectionBody(
-                "这一步只作为免 Root 的补充：红果短剧的站内广告出现后，识别「上滑继续观看短剧」或倒计时文案，"
-                        + "在允许上滑后自动执行手势。它不能像 LSPosed 那样阻止广告创建，也不会截图或读取其他应用。\n\n"
+                "双重保险：网络层没拦掉的站内广告，由看护引擎处理——上滑广告立即划走、倒计时广告卡点立即划走、"
+                        + "开屏广告优先点「跳过」（被拦截成黑屏无跳过页时 1.2 秒内自动返回进正片）、广告落地页自动退回、"
+                        + "误跳浏览器或商店时秒退回红果继续播放。\n\n"
                         + "需要手动开启一次系统无障碍权限。Android 13+ 若开关灰色，请先在应用信息右上角允许「受限设置」。"));
         skipButton = new Button(this);
         skipButton.setAllCaps(false);
@@ -216,23 +216,21 @@ public final class MainActivity extends Activity {
         addCard(root, autoSkip, dp(14));
 
         LinearLayout how = card();
-        how.addView(text("它会做什么", 17, COLOR_TEXT, true));
+        how.addView(text("三层防护协同工作", 17, COLOR_TEXT, true));
         how.addView(sectionBody(
-                "• 在本机建立只处理 DNS 的 VPN 分流\n"
-                        + "• 显示实际 DNS 查询数和拦截次数\n"
-                        + "• 放行正常域名，拦截独立广告/跟踪域名\n"
-                        + "• 不把普通上网流量转发给外部 VPN 服务器"));
+                "• 第 1 层（广告源头拦截）：拦截穿山甲/字节广告域和 SNI 广告直连\n"
+                        + "• 第 2 层（正片高速白名单）：qznovelvod 视频流与主站全速直通\n"
+                        + "• 第 3 层（界面零感看护）：漏网广告立即上滑/点跳过/秒退回"));
         addCard(root, how, dp(14));
 
         LinearLayout limits = card();
-        limits.addView(text("能力边界", 17, COLOR_TEXT, true));
+        limits.addView(text("如实说明（免 Root 边界）", 17, COLOR_TEXT, true));
         limits.addView(sectionBody(
-                "免 Root 方案无法可靠移除宿主自营推荐和主业务接口下发的站内广告。\n\n"
-                        + "• 「红果优选 / 剧同款好物」等商品卡通常仍会显示\n"
-                        + "• 主业务接口下发的广告需要 root + LSPosed 才能渲染前拦截\n"
-                        + "• 自动上滑需广告先出现，因此不是完全无感\n"
-                        + "• 浏览器 DoH、系统私人 DNS、DNS-over-TCP 可能绕过或失败\n"
-                        + "• 如登录、图片、选集或播放异常，请关闭过滤或增强规则"));
+                "免 Root 不修改红果 App 本身，无法做到 Root+LSPosed 那种“广告位根本不存在”的效果。\n\n"
+                        + "• 广告请求大多在网络层就被掐掉，不会出现在播放队列\n"
+                        + "• 少数红果服务端直接下发的广告，会在出现后瞬间被自动划走（你可能只瞥见半秒）\n"
+                        + "• 用户自己主动点的「看广告领金币/解锁」激励入口默认保留原流程\n"
+                        + "• 同一时间只能启用一个 VPN，使用前请关闭其他 VPN"));
         addCard(root, limits, dp(14));
 
         LinearLayout privacy = card();
@@ -299,22 +297,20 @@ public final class MainActivity extends Activity {
                 int activeRules = DtouVpnService.getActiveRuleCount();
                 statusView.setText("过滤运行中");
                 statusView.setTextColor(COLOR_OK);
-                detailView.setText("已加载 " + activeRules + " 条域名规则；增强规则"
-                        + (enhanced ? "已开启" : "已关闭") + "。");
+                detailView.setText("已加载 " + activeRules + " 条广告规则，正片视频白名单保护中。");
                 toggleButton.setText("停止过滤");
                 toggleButton.setBackground(buttonBackground(0xffd34a4a));
             } else {
                 statusView.setText("过滤未开启");
                 statusView.setTextColor(COLOR_IDLE);
-                detailView.setText("点击下方按钮并允许 VPN 授权。当前配置将加载 "
-                        + expectedRules + " 条域名规则。");
+                detailView.setText("点击下方按钮并允许 VPN 授权，开启广告源头拦截。");
                 toggleButton.setText("开启过滤");
                 toggleButton.setBackground(buttonBackground(COLOR_PRIMARY));
             }
         }
         if (statsView != null) {
-            statsView.setText("DNS 查询 " + DtouVpnService.getTotalQueries()
-                    + " 次 · 已拦截 " + DtouVpnService.getBlockedQueries() + " 次");
+            statsView.setText("已拦截广告连接 " + DtouVpnService.getBlockedQueries()
+                    + " 次 · 放行正常连接 " + DtouVpnService.getAllowedQueries() + " 次");
             List<String> recent = DtouVpnService.getRecentBlocked();
             if (recent.isEmpty()) {
                 recentView.setText("最近拦截：暂无");
@@ -333,15 +329,17 @@ public final class MainActivity extends Activity {
 
     private void updateSkipUi() {
         if (skipStatusView == null || skipButton == null) return;
-        if (AdSkipAccessibilityService.isEnabled()) {
-            skipStatusView.setText("自动跳过已开启 · 已自动上滑 "
-                    + AdSkipAccessibilityService.getSkipCount() + " 次");
+        if (AdSkipAccessibilityService.isEnabledInSettings(this)) {
+            skipStatusView.setText("看护运行中 · 上滑 " + AdSkipAccessibilityService.getSkipCount()
+                    + " · 关/跳 " + (AdSkipAccessibilityService.getSplashSkipCount()
+                            + AdSkipAccessibilityService.getCloseAdCount())
+                    + " · 退回 " + AdSkipAccessibilityService.getBounceBackCount());
             skipStatusView.setTextColor(COLOR_OK);
             skipButton.setText("已开启，打开系统无障碍设置");
         } else {
-            skipStatusView.setText("自动跳过未开启（可选，需系统无障碍授权）");
+            skipStatusView.setText("自动看护未开启（点此开启，效果翻倍）");
             skipStatusView.setTextColor(COLOR_IDLE);
-            skipButton.setText("开启自动上滑（去无障碍设置）");
+            skipButton.setText("开启无障碍看护（去设置）");
         }
     }
 
