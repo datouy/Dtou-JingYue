@@ -30,3 +30,7 @@ signing/
 !dist/SHA256SUMS-All.txt
 captures/
 .DS_Store
+
+# Local test evidence & non-Android vendored binaries
+build-evidence/
+nonroot/src/main/cpp/third-part/wintun/

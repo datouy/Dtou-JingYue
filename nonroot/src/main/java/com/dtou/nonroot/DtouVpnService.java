@@ -6,36 +6,32 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
-import java.io.BufferedReader;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.InetSocketAddress;
-import java.net.SocketTimeoutException;
-import java.nio.charset.StandardCharsets;
+import java.net.Socket;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadFactory;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
-/** A DNS-only split-tunnel VPN. Other traffic is not routed through this app. */
+/**
+ * 免 Root 深度过滤 VPN（v2 架构）。
+ *
+ * 与旧版“只改 DNS 服务器、其他流量全放行”不同，本服务：
+ * 1. 只把番茄/红果系目标 App 的流量接入 VPN（addAllowedApplication），
+ *    微信、支付宝、浏览器及手机系统联网检测完全不受 VPN 影响，绝不导致整机断网。
+ * 2. 使用原生 hev-socks5-tunnel (lwIP) 处理 TCP/UDP，性能强、高清视频流全速转发。
+ * 3. 启用 mapdns：App 发 DNS 查询时直接拿到带域名映射的虚拟 IP，hev 会把域名原样传给本地 SOCKS5 网关；
+ *    若 App 走 HTTPDNS 直连 IP，本地网关会预读首包嗅探 TLS SNI（HTTPS 明文域名）兜底。
+ * 4. 命中广告域名的连接直接秒拒（rep=5 Connection refused），红果广告 SDK 立即判定无广告可播，
+ *    配合无障碍秒滑兜底，实现“看剧过程不卡广告”。
+ */
 public final class DtouVpnService extends VpnService {
 
     private static final String TAG = "DtouNoRoot";
@@ -48,31 +44,27 @@ public final class DtouVpnService extends VpnService {
     public static final String PREF_ENHANCED = "enhanced_filter";
     private static final int RECENT_BLOCKED_LIMIT = 8;
 
-    private static final String VPN_CLIENT_ADDRESS = "10.111.222.1";
-    private static final String VPN_DNS_ADDRESS = "10.111.222.2";
-    private static final int VPN_DNS_IP = ipv4(VPN_DNS_ADDRESS);
-    private static final int DNS_PORT = 53;
-    private static final int TUN_MTU = 4096;
-    private static final String[] UPSTREAM_DNS = {"223.5.5.5", "119.29.29.29"};
-    private static final int UPSTREAM_TIMEOUT_MS = 1500;
+    /** VPN 内网地址段（只在虚拟接口内使用，外部流量一律经 protect() 直连真实网关）。 */
+    private static final String VPN_CLIENT_ADDRESS = "198.18.0.1";
+    private static final String MAP_DNS_ADDRESS = "198.18.0.2";
+    private static final int MTU = 8500;
+
+    /** 默认接入过滤的宿主包名。 */
+    public static final String[] TARGET_PACKAGES = {
+            "com.phoenix.read",
+            "com.kylin.read",
+            "com.dragon.read",
+            "com.xs.fm",
+    };
 
     private static volatile boolean active;
     private static volatile int activeRuleCount;
-    private static final AtomicLong totalQueries = new AtomicLong();
-    private static final AtomicLong blockedQueries = new AtomicLong();
     private static final ArrayDeque<String> recentBlocked = new ArrayDeque<>();
     private static final Object statsLock = new Object();
 
     private volatile boolean stopping;
     private volatile ParcelFileDescriptor tunDescriptor;
-    private volatile FileInputStream tunInput;
-    private volatile FileOutputStream tunOutput;
-    private volatile Thread readerThread;
-    private volatile ExecutorService workers;
-    private volatile DomainFilter filter;
-
-    private final Object writeLock = new Object();
-    private final AtomicInteger ipId = new AtomicInteger(1);
+    private volatile LocalSocks5Server socksServer;
 
     public static boolean isRunning() {
         return active;
@@ -83,11 +75,15 @@ public final class DtouVpnService extends VpnService {
     }
 
     public static long getTotalQueries() {
-        return totalQueries.get();
+        return LocalSocks5Server.getAllowedCount() + LocalSocks5Server.getBlockedCount();
+    }
+
+    public static long getAllowedQueries() {
+        return LocalSocks5Server.getAllowedCount();
     }
 
     public static long getBlockedQueries() {
-        return blockedQueries.get();
+        return LocalSocks5Server.getBlockedCount();
     }
 
     public static List<String> getRecentBlocked() {
@@ -113,31 +109,27 @@ public final class DtouVpnService extends VpnService {
         if (intent != null && ACTION_RELOAD.equals(intent.getAction())) {
             if (active) {
                 stopFiltering();
-                try {
-                    startFiltering();
-                    startForeground(NOTIFICATION_ID,
-                            buildNotification("规则已刷新：" + activeRuleCount + " 条域名"));
-                } catch (Throwable t) {
-                    Log.e(TAG, "reload failed", t);
-                    stopSelf();
-                }
+                startInternalWithGuard();
             }
             return START_STICKY;
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("正在启动本地过滤…"));
+        startForeground(NOTIFICATION_ID, buildNotification("正在启动广告深度过滤…"));
         if (active) return START_STICKY;
+        startInternalWithGuard();
+        return START_STICKY;
+    }
 
+    private void startInternalWithGuard() {
         try {
             startFiltering();
             startForeground(NOTIFICATION_ID,
-                    buildNotification("正在过滤 " + filter.size() + " 条广告域名"));
+                    buildNotification("已加载 " + activeRuleCount + " 条规则 · 正片白名单保护中"));
         } catch (Throwable t) {
-            Log.e(TAG, "start failed", t);
+            Log.e(TAG, "start filter failed", t);
             stopFiltering();
             stopSelf();
         }
-        return START_STICKY;
     }
 
     @Override
@@ -155,207 +147,165 @@ public final class DtouVpnService extends VpnService {
 
     private void startFiltering() throws Exception {
         stopping = false;
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean enhanced = prefs.getBoolean(PREF_ENHANCED, true);
-        filter = DomainFilter.fromLines(readBlocklists(enhanced));
-        activeRuleCount = filter.size();
-        resetStats();
-
-        Intent configure = new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent configureIntent = PendingIntent.getActivity(this, 0, configure,
+        PendingIntent configureIntent = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        VpnService.Builder builder = new Builder()
-                .setSession(getString(R.string.app_name))
-                .setMtu(TUN_MTU)
+        Builder builder = new Builder()
+                .setSession("Dtou 静阅")
+                .setMtu(MTU)
                 .addAddress(VPN_CLIENT_ADDRESS, 30)
-                .addRoute("10.111.222.0", 30)
-                .addDnsServer(VPN_DNS_ADDRESS)
+                .addRoute("0.0.0.0", 0)
+                .addDnsServer(MAP_DNS_ADDRESS)
                 .setConfigureIntent(configureIntent);
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
+        if (Build.VERSION.SDK_INT >= 21) builder.allowBypass();
+
+        int added = 0;
+        for (String pkg : TARGET_PACKAGES) {
+            try {
+                builder.addAllowedApplication(pkg);
+                added++;
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
+        }
+        if (added == 0) {
+            builder.addAllowedApplication(getPackageName());
+        }
 
         ParcelFileDescriptor descriptor = builder.establish();
-        if (descriptor == null) throw new IOException("VpnService.establish returned null");
+        if (descriptor == null) throw new IOException("establish() returned null");
         tunDescriptor = descriptor;
-        tunInput = new FileInputStream(descriptor.getFileDescriptor());
-        tunOutput = new FileOutputStream(descriptor.getFileDescriptor());
 
-        ThreadFactory factory = runnable -> {
-            Thread thread = new Thread(runnable, "dtou-dns-query");
-            thread.setDaemon(true);
-            return thread;
-        };
-        workers = Executors.newFixedThreadPool(6, factory);
-        active = true;
-        readerThread = new Thread(this::readLoop, "dtou-vpn-reader");
-        readerThread.setDaemon(true);
-        readerThread.start();
-        Log.i(TAG, "filter active, domains=" + filter.size());
-    }
-
-    private List<String> readBlocklists(boolean enhanced) throws IOException {
-        List<String> lines = new ArrayList<>();
-        readAssetLines("blocklist-base.txt", lines);
-        if (enhanced) readAssetLines("blocklist-extended.txt", lines);
-        return lines;
-    }
-
-    private void readAssetLines(String name, List<String> lines) throws IOException {
-        try (InputStream raw = getAssets().open(name);
-             BufferedReader reader = new BufferedReader(
-                     new InputStreamReader(raw, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) lines.add(line);
-        }
-    }
-
-    private void readLoop() {
-        byte[] packet = new byte[TUN_MTU];
-        FileInputStream input = tunInput;
-        if (input == null) return;
-        while (active && !stopping) {
-            int length;
-            try {
-                length = input.read(packet);
-            } catch (IOException e) {
-                if (active && !stopping) Log.w(TAG, "tun read ended", e);
-                break;
+        LocalSocks5Server server = new LocalSocks5Server(new LocalSocks5Server.Protector() {
+            @Override
+            public boolean protect(Socket socket) {
+                return DtouVpnService.this.protect(socket);
             }
-            if (length <= 0) continue;
-            try {
-                handleTunPacket(packet, length);
-            } catch (Throwable t) {
-                Log.w(TAG, "ignored malformed packet", t);
+
+            @Override
+            public boolean protect(DatagramSocket socket) {
+                return DtouVpnService.this.protect(socket);
             }
-        }
-        if (active && !stopping) {
-            stopFiltering();
-            stopSelf();
-        }
-    }
 
-    private void handleTunPacket(byte[] packet, int length) {
-        if (length < 28 || (packet[0] & 0xf0) != 0x40) return;
-        int ipHeaderLength = (packet[0] & 0x0f) * 4;
-        if (ipHeaderLength < 20 || ipHeaderLength + 8 > length || (packet[9] & 0xff) != 17) return;
-
-        int declaredLength = u16(packet, 2);
-        int packetLength = Math.min(length, declaredLength > 0 ? declaredLength : length);
-        int sourceIp = i32(packet, 12);
-        int destinationIp = i32(packet, 16);
-        if (destinationIp != VPN_DNS_IP) return;
-
-        int sourcePort = u16(packet, ipHeaderLength);
-        int destinationPort = u16(packet, ipHeaderLength + 2);
-        int udpLength = u16(packet, ipHeaderLength + 4);
-        if (destinationPort != DNS_PORT || udpLength < 8) return;
-        int payloadLength = udpLength - 8;
-        int payloadOffset = ipHeaderLength + 8;
-        if (payloadLength <= 0 || payloadOffset + payloadLength > packetLength) return;
-
-        byte[] query = Arrays.copyOfRange(packet, payloadOffset, payloadOffset + payloadLength);
-        DnsPacket.Query parsed = DnsPacket.parseQuery(query, 0, query.length);
-        DomainFilter currentFilter = filter;
-        if (parsed != null) {
-            totalQueries.incrementAndGet();
-            if (currentFilter != null && currentFilter.isBlocked(parsed.name)) {
-                blockedQueries.incrementAndGet();
-                recordBlocked(parsed.name);
-                byte[] blocked = DnsPacket.blockedResponse(query, 0, query.length, parsed);
-                if (blocked.length > 0) writeDnsResponse(sourceIp, sourcePort, blocked);
-                return;
-            }
-        }
-
-        ExecutorService pool = workers;
-        if (pool == null || pool.isShutdown()) return;
-        try {
-            pool.execute(() -> forwardQuery(query, sourceIp, sourcePort));
-        } catch (RejectedExecutionException ignored) {
-        }
-    }
-
-    private void forwardQuery(byte[] query, int clientIp, int clientPort) {
-        for (String upstream : UPSTREAM_DNS) {
-            if (!active) return;
-            DatagramSocket socket = null;
-            try {
-                socket = new DatagramSocket();
-                if (!protect(socket)) return;
-                socket.setSoTimeout(UPSTREAM_TIMEOUT_MS);
-                socket.connect(new InetSocketAddress(upstream, DNS_PORT));
-                socket.send(new DatagramPacket(query, query.length));
-
-                byte[] responseBuffer = new byte[TUN_MTU];
-                DatagramPacket response = new DatagramPacket(responseBuffer, responseBuffer.length);
-                socket.receive(response);
-                int responseLength = response.getLength();
-                if (responseLength >= 12 && responseLength <= TUN_MTU
-                        && responseBuffer[0] == query[0] && responseBuffer[1] == query[1]) {
-                    writeDnsResponse(clientIp, clientPort,
-                            Arrays.copyOf(responseBuffer, responseLength));
-                    return;
+            @Override
+            public void onBlocked(String reason, String detail) {
+                synchronized (statsLock) {
+                    String entry = reason + ": " + detail;
+                    recentBlocked.remove(entry);
+                    recentBlocked.addFirst(entry);
+                    while (recentBlocked.size() > RECENT_BLOCKED_LIMIT) recentBlocked.removeLast();
                 }
-            } catch (SocketTimeoutException ignored) {
-                // Try the next domestic recursive resolver.
-            } catch (Throwable t) {
-                Log.d(TAG, "upstream " + upstream + " failed: " + t.getClass().getSimpleName());
-            } finally {
-                if (socket != null) socket.close();
             }
+
+            @Override
+            public void onAllowed(String host) {
+            }
+        }, findPhysicalDnsServers(), this);
+        server.start();
+        socksServer = server;
+        int socksPort = server.getPort();
+
+        String yaml = buildYaml(socksPort);
+        int fd = descriptor.getFd();
+        boolean ok = TProxyBridge.start(yaml, fd);
+        if (!ok) {
+            throw new IOException("TProxyBridge.start failed");
         }
+
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean enhanced = prefs.getBoolean(PREF_ENHANCED, true);
+        AdBlockRules.init(this, enhanced);
+        activeRuleCount = AdBlockRules.getLoadedRuleCount();
+        active = true;
+        Log.i(TAG, "deep filter active on " + added + " target packages, rules=" + activeRuleCount
+                + " (enhanced=" + enhanced + "), socksPort=" + socksPort);
     }
 
-    private void writeDnsResponse(int clientIp, int clientPort, byte[] dnsPayload) {
-        FileOutputStream output = tunOutput;
-        if (!active || output == null || dnsPayload.length == 0) return;
-        byte[] packet = UdpResponse.build(VPN_DNS_IP, clientIp, DNS_PORT, clientPort,
-                dnsPayload, ipId.getAndIncrement());
+    private String buildYaml(int socksPort) {
+        return "tunnel:\n"
+                + "  name: tun0\n"
+                + "  mtu: " + MTU + "\n"
+                + "  multi-queue: false\n"
+                + "  ipv4: " + VPN_CLIENT_ADDRESS + "\n"
+                + "  icmp: 'reply'\n"
+                + "  offload:\n"
+                + "    tso: false\n"
+                + "    uso: false\n"
+                + "    jumbo: false\n"
+                + "socks5:\n"
+                + "  port: " + socksPort + "\n"
+                + "  address: 127.0.0.1\n"
+                + "  domain-address-type: ipv4\n"
+                + "  udp: 'udp'\n"
+                + "mapdns:\n"
+                + "  address: " + MAP_DNS_ADDRESS + "\n"
+                + "  port: 53\n"
+                + "  network: 100.64.0.0\n"
+                + "  netmask: 255.192.0.0\n"
+                + "  cache-size: 0\n"
+                + "misc:\n"
+                + "  task-stack-size: 86016\n"
+                + "  tcp-buffer-size: 65536\n"
+                + "  udp-recv-buffer-size: 524288\n"
+                + "  udp-copy-buffer-nums: 10\n"
+                + "  max-session-count: 512\n"
+                + "  connect-timeout: 6000\n"
+                + "  tcp-read-write-timeout: 300000\n"
+                + "  udp-new-timeout: 10000\n"
+                + "  udp-read-write-timeout: 60000\n"
+                + "  log-file: stderr\n"
+                + "  log-level: warn\n";
+    }
+
+    /** 获取当前物理网络（WiFi/移动数据，非 VPN）下发的 DNS 服务器地址。 */
+    private String[] findPhysicalDnsServers() {
         try {
-            synchronized (writeLock) {
-                output.write(packet);
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            java.util.List<String> dns = new ArrayList<>();
+            android.net.Network[] networks = cm.getAllNetworks();
+            for (android.net.Network n : networks) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc == null || nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue;
+                if (!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                if (lp != null) {
+                    for (java.net.InetAddress addr : lp.getDnsServers()) {
+                        if (addr instanceof java.net.Inet4Address) {
+                            String s = addr.getHostAddress();
+                            if (s != null && !dns.contains(s)) dns.add(s);
+                        }
+                    }
+                }
             }
-        } catch (IOException e) {
-            if (active && !stopping) Log.w(TAG, "tun write failed", e);
+            Log.i(TAG, "physical dns servers: " + dns);
+            return dns.toArray(new String[0]);
+        } catch (Throwable t) {
+            Log.w(TAG, "findPhysicalDnsServers failed: " + t);
+            return null;
         }
     }
 
-    private static void resetStats() {
-        totalQueries.set(0L);
-        blockedQueries.set(0L);
-        synchronized (statsLock) {
-            recentBlocked.clear();
-        }
-    }
-
-    private static void recordBlocked(String domain) {
-        synchronized (statsLock) {
-            recentBlocked.remove(domain);
-            recentBlocked.addFirst(domain);
-            while (recentBlocked.size() > RECENT_BLOCKED_LIMIT) {
-                recentBlocked.removeLast();
-            }
-        }
-    }
-
-    private void stopFiltering() {
+    private synchronized void stopFiltering() {
         stopping = true;
         active = false;
-        synchronized (writeLock) {
-            closeQuietly(tunInput);
-            closeQuietly(tunOutput);
-            closeQuietly(tunDescriptor);
-            tunInput = null;
-            tunOutput = null;
-            tunDescriptor = null;
+        try {
+            TProxyBridge.stop();
+        } catch (Throwable t) {
+            Log.w(TAG, "stop native tunnel warning", t);
         }
-        Thread reader = readerThread;
-        if (reader != null && reader != Thread.currentThread()) reader.interrupt();
-        readerThread = null;
-        ExecutorService pool = workers;
-        if (pool != null) pool.shutdownNow();
-        workers = null;
+        LocalSocks5Server server = socksServer;
+        if (server != null) server.stop();
+        socksServer = null;
+        ParcelFileDescriptor fd = tunDescriptor;
+        tunDescriptor = null;
+        if (fd != null) {
+            try {
+                fd.close();
+            } catch (IOException ignored) {
+            }
+        }
         try {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } catch (Throwable ignored) {
@@ -365,7 +315,7 @@ public final class DtouVpnService extends VpnService {
     private void createNotificationChannel() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
-                "本地域名过滤", NotificationManager.IMPORTANCE_LOW);
+                "本地广告深度过滤", NotificationManager.IMPORTANCE_LOW);
         channel.setDescription("显示 Dtou 静阅免 Root 过滤的运行状态");
         channel.setShowBadge(false);
         manager.createNotificationChannel(channel);
@@ -393,31 +343,5 @@ public final class DtouVpnService extends VpnService {
                 .setOnlyAlertOnce(true)
                 .addAction(stopAction)
                 .build();
-    }
-
-    private static int ipv4(String text) {
-        String[] parts = text.split("\\.");
-        int value = 0;
-        for (int i = 0; i < 4; i++) value = (value << 8) | (Integer.parseInt(parts[i]) & 0xff);
-        return value;
-    }
-
-    private static int u16(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 8) | (data[offset + 1] & 0xff);
-    }
-
-    private static int i32(byte[] data, int offset) {
-        return ((data[offset] & 0xff) << 24)
-                | ((data[offset + 1] & 0xff) << 16)
-                | ((data[offset + 2] & 0xff) << 8)
-                | (data[offset + 3] & 0xff);
-    }
-
-    private static void closeQuietly(AutoCloseable closeable) {
-        if (closeable == null) return;
-        try {
-            closeable.close();
-        } catch (Throwable ignored) {
-        }
     }
 }

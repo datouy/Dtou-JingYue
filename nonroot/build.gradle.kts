@@ -28,7 +28,14 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.0.4"
+        externalNativeBuild {
+            ndkBuild {
+                abiFilters("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
+        }
     }
+
+    ndkVersion = "26.3.11579264"
 
     signingConfigs {
         if (hasLocalKeystore) {
@@ -59,6 +66,12 @@ android {
 
     lint {
         abortOnError = false
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/cpp/Android.mk")
+        }
     }
 }
 
