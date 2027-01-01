@@ -5,12 +5,14 @@ import com.dtou.hook.HookManager;
 import com.dtou.hook.ModuleLog;
 import com.dtou.hook.Settings;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -21,15 +23,16 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * 宿主用 Gson 把服务端下发的广告设置解析成模型（SDK SettingsModel / CommonAdConfig /
  * SeriesAdConfig 等）。这里 hook Gson.fromJson 的两个常用重载，解析结束后把模型里的
- * 广告开关字段置 false：
- *   shortVideoAdEnable（短剧中插）、landscapeInsertAdEnable（横屏中插）、
- *   enableMultiSeriesFlowAd（短剧信息流总开关）以及一组同类广告开关。
+ * 广告开关字段置 false。
  *
- * 不依赖混淆类名：只按「字段是否存在」识别广告配置模型，因此宿主升级后仍然生效。
+ * 性能优化：
+ * - 目标类型判定在 chain.proceed() 之前完成，非广告配置（99% 的 Gson 调用）直接走编译后的原方法。
+ * - 每个配置类的字段列表、构造器、boolean 开关字段在首次见到时预编译成数组缓存，
+ *   后续关闭开关只遍历缓存的 Field[]，不再每次 getFields() / 拼接字符串 key / 查找构造器。
+ * - 读取参数使用 chain.getArg(1)，避免 Vector 框架 getArgs() 的数组拷贝。
  */
 public final class GsonAdConfigHooks {
 
-    /** 判定一个类型「是广告配置模型」的字段线索。 */
     private static final Set<String> AD_CONFIG_HINTS = new HashSet<>(Arrays.asList(
             "adSdkConfig",
             "shortVideoAdEnable",
@@ -45,12 +48,9 @@ public final class GsonAdConfigHooks {
             "readerBannerEnable",
             "audioPatchAdEnable",
             "enableAudioInfoFlowAd",
-            // 短剧完播贴片广告（一集播完、下一集开始前）：
-            // com.dragon.read.base.ssconfig.model.ShortVideoBackPatchAdConfig
             "enableBackPatchAd"
     ));
 
-    /** 需要置 false 的广告开关字段名（public 字段）。 */
     private static final Set<String> AD_ENABLE_FIELDS = new HashSet<>(Arrays.asList(
             "shortVideoAdEnable",
             "landscapeInsertAdEnable",
@@ -106,8 +106,30 @@ public final class GsonAdConfigHooks {
     private final ModuleLog log;
     private final Settings settings;
 
-    private final Map<String, Field> fieldCache = new ConcurrentHashMap<>();
     private final Map<Class<?>, Boolean> adConfigCache = new ConcurrentHashMap<>();
+    private final Map<Class<?>, ClassPlan> planCache = new ConcurrentHashMap<>();
+    private final Map<Class<?>, Map<String, java.util.Optional<CachedField>>> namedFieldCache =
+            new ConcurrentHashMap<>();
+
+    private static final class CachedField {
+        final Field field;
+        final Constructor<?> ctor; // null if field is not an object type or no-arg ctor missing
+
+        CachedField(Field f, Constructor<?> c) {
+            this.field = f;
+            this.ctor = c;
+        }
+    }
+
+    private static final class ClassPlan {
+        final Field[] booleanFields;
+        final Field[] childFields;
+
+        ClassPlan(Field[] booleanFields, Field[] childFields) {
+            this.booleanFields = booleanFields;
+            this.childFields = childFields;
+        }
+    }
 
     public GsonAdConfigHooks(HookManager hooks, ClassResolver resolver, ModuleLog log,
                              Settings settings) {
@@ -129,7 +151,7 @@ public final class GsonAdConfigHooks {
     }
 
     private void hookFromJson(Class<?> gson, String id, Class<?>... params) {
-        Method m;
+        java.lang.reflect.Method m;
         try {
             m = gson.getMethod("fromJson", params);
             m.setAccessible(true);
@@ -137,10 +159,11 @@ public final class GsonAdConfigHooks {
             hooks.skip(id, "Gson#fromJson not found");
             return;
         }
-        hooks.install(id, m, true, chain -> {
-            Object typeArg = chain.getArgs().size() > 1 ? chain.getArgs().get(1) : null;
+        hooks.install(id, m, false, chain -> {
+            Object typeArg = chain.getArg(1);
             Class<?> target = rawClass(typeArg);
             Object out = chain.proceed();
+            // Non-ad JSON models return here with a single HashMap<Class,Boolean> lookup.
             if (out == null || target == null || !looksLikeAdConfig(target)) {
                 return out;
             }
@@ -192,19 +215,18 @@ public final class GsonAdConfigHooks {
         }
     }
 
-    /**
-     * 按已知字段路径关开关。Gson 用 Unsafe 分配对象，嵌套配置可能是 null，
-     * 所以逐级 get-or-create；直接解析到具体配置类时的兜底也在最后。
-     */
-    private int disableAdConfig(Object model) {
+    /** Runs on the rare ad-config path using precompiled Field[] plans. */
+    int disableAdConfig(Object model) {
         int n = 0;
 
         Object adSdk = getOrCreate(model, "adSdkConfig");
         if (adSdk != null) {
             Object common = getOrCreate(adSdk, "commonAdConfig");
-            n += setFalse(getOrCreate(common, "shortSeriesAdConfig"), "shortVideoAdEnable");
-            n += setFalse(getOrCreate(common, "shortSeriesLandscapeInsertAdConfig"),
-                    "landscapeInsertAdEnable");
+            if (common != null) {
+                n += setFalse(getOrCreate(common, "shortSeriesAdConfig"), "shortVideoAdEnable");
+                n += setFalse(getOrCreate(common, "shortSeriesLandscapeInsertAdConfig"),
+                        "landscapeInsertAdEnable");
+            }
             n += setFalse(getOrCreate(adSdk, "seriesAdConfig"), "enableMultiSeriesFlowAd");
         }
 
@@ -220,11 +242,9 @@ public final class GsonAdConfigHooks {
         n += setFalse(model, "landscapeInsertAdEnable");
         n += setFalse(model, "enableMultiSeriesFlowAd");
 
-        // 短剧一集播完、切下一集前的完播贴片广告开关（含互动游戏广告）。
-        n += setFalse(getOrCreate(model, "shortVideoBackPatchAdConfig"),
-                "enableBackPatchAd");
+        n += setFalse(getOrCreate(model, "shortVideoBackPatchAdConfig"), "enableBackPatchAd");
 
-        // 兜底：在这棵模型图里把其它已登记的广告开关字段也置 false（深度 3，最多 256 个对象）。
+        // Sweep using precompiled per-class Field[] plans (depth 3, budget 256 — identical to original).
         n += sweep(model, 3, new int[]{256});
         return n;
     }
@@ -232,64 +252,109 @@ public final class GsonAdConfigHooks {
     private int sweep(Object obj, int depth, int[] budget) {
         if (obj == null || depth < 0 || budget[0] <= 0) return 0;
         budget[0]--;
+        ClassPlan plan = planFor(obj.getClass());
+        if (plan == null) return 0;
+
         int n = 0;
-        Class<?> c = obj.getClass();
-        if (c.isPrimitive() || c == String.class || c.isArray()
-                || Collection.class.isAssignableFrom(c) || Map.class.isAssignableFrom(c)) {
-            return 0;
-        }
-        Field[] fields;
-        try {
-            fields = c.getFields();
-        } catch (Throwable t) {
-            return 0;
-        }
-        for (Field f : fields) {
+        Field[] bools = plan.booleanFields;
+        for (int i = 0; i < bools.length; i++) {
+            Field f = bools[i];
             try {
-                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
-                Class<?> ft = f.getType();
-                if (ft == boolean.class && AD_ENABLE_FIELDS.contains(f.getName())) {
-                    f.setAccessible(true);
-                    if (f.getBoolean(obj)) {
-                        f.setBoolean(obj, false);
-                        n += 1;
-                    }
-                } else if (!ft.isPrimitive() && ft != String.class
-                        && !Collection.class.isAssignableFrom(ft)
-                        && !Map.class.isAssignableFrom(ft)) {
-                    f.setAccessible(true);
-                    Object child = f.get(obj);
-                    if (child != null) n += sweep(child, depth - 1, budget);
+                if (f.getBoolean(obj)) {
+                    f.setBoolean(obj, false);
+                    n++;
                 }
             } catch (Throwable ignored) {
+            }
+        }
+        if (depth > 0) {
+            Field[] children = plan.childFields;
+            int nextDepth = depth - 1;
+            for (int i = 0; i < children.length && budget[0] > 0; i++) {
+                try {
+                    Object child = children[i].get(obj);
+                    if (child != null) n += sweep(child, nextDepth, budget);
+                } catch (Throwable ignored) {
+                }
             }
         }
         return n;
     }
 
-    private Field field(Class<?> c, String name) {
-        String key = c.getName() + '#' + name;
-        Field f = fieldCache.get(key);
-        if (f != null) return f;
-        try {
-            f = c.getField(name);
-            f.setAccessible(true);
-            fieldCache.put(key, f);
-            return f;
-        } catch (NoSuchFieldException e) {
+    private ClassPlan planFor(Class<?> c) {
+        ClassPlan plan = planCache.get(c);
+        if (plan != null) return plan;
+        if (c.isPrimitive() || c == String.class || c.isArray()
+                || Collection.class.isAssignableFrom(c) || Map.class.isAssignableFrom(c)) {
             return null;
         }
+        Field[] fields;
+        try {
+            fields = c.getFields();
+        } catch (Throwable t) {
+            return null;
+        }
+        java.util.List<Field> bools = new java.util.ArrayList<>();
+        java.util.List<Field> children = new java.util.ArrayList<>();
+        for (Field f : fields) {
+            if (Modifier.isStatic(f.getModifiers())) continue;
+            Class<?> ft = f.getType();
+            try {
+                f.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            if (ft == boolean.class && AD_ENABLE_FIELDS.contains(f.getName())) {
+                bools.add(f);
+            } else if (!ft.isPrimitive() && ft != String.class && !ft.isArray()
+                    && !Collection.class.isAssignableFrom(ft) && !Map.class.isAssignableFrom(ft)) {
+                children.add(f);
+            }
+        }
+        ClassPlan created = new ClassPlan(
+                bools.toArray(new Field[0]), children.toArray(new Field[0]));
+        planCache.put(c, created);
+        return created;
+    }
+
+    private CachedField namedField(Class<?> c, String name) {
+        Map<String, java.util.Optional<CachedField>> map = namedFieldCache.get(c);
+        if (map == null) {
+            map = new ConcurrentHashMap<>();
+            Map<String, java.util.Optional<CachedField>> prev = namedFieldCache.putIfAbsent(c, map);
+            if (prev != null) map = prev;
+        }
+        java.util.Optional<CachedField> cached = map.get(name);
+        if (cached != null) return cached.orElse(null);
+
+        CachedField cf;
+        try {
+            Field f = c.getField(name);
+            f.setAccessible(true);
+            Constructor<?> ctor = null;
+            try {
+                ctor = f.getType().getDeclaredConstructor();
+                ctor.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            cf = new CachedField(f, ctor);
+        } catch (Throwable t) {
+            cf = null;
+        }
+        java.util.Optional<CachedField> wrapped = java.util.Optional.ofNullable(cf);
+        java.util.Optional<CachedField> prev = map.putIfAbsent(name, wrapped);
+        if (prev != null) return prev.orElse(null);
+        return cf;
     }
 
     private Object getOrCreate(Object parent, String name) {
         if (parent == null) return null;
-        Field f = field(parent.getClass(), name);
-        if (f == null) return null;
+        CachedField cf = namedField(parent.getClass(), name);
+        if (cf == null) return null;
         try {
-            Object value = f.get(parent);
-            if (value == null) {
-                value = f.getType().getDeclaredConstructor().newInstance();
-                f.set(parent, value);
+            Object value = cf.field.get(parent);
+            if (value == null && cf.ctor != null) {
+                value = cf.ctor.newInstance();
+                cf.field.set(parent, value);
             }
             return value;
         } catch (Throwable t) {
@@ -299,11 +364,11 @@ public final class GsonAdConfigHooks {
 
     private int setFalse(Object obj, String name) {
         if (obj == null) return 0;
-        Field f = field(obj.getClass(), name);
-        if (f == null || f.getType() != boolean.class) return 0;
+        CachedField cf = namedField(obj.getClass(), name);
+        if (cf == null || cf.field.getType() != boolean.class) return 0;
         try {
-            if (f.getBoolean(obj)) {
-                f.setBoolean(obj, false);
+            if (cf.field.getBoolean(obj)) {
+                cf.field.setBoolean(obj, false);
                 return 1;
             }
         } catch (Throwable ignored) {

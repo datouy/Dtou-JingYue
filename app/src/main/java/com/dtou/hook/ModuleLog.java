@@ -3,9 +3,12 @@ package com.dtou.hook;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.atomic.AtomicLong;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -27,6 +30,11 @@ public final class ModuleLog {
     private final SimpleDateFormat timeFormat =
             new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
     private final Object statusLock = new Object();
+    private final ArrayBlockingQueue<String> pendingLines = new ArrayBlockingQueue<>(2048);
+    private final AtomicLong droppedStatusLines = new AtomicLong(0);
+    private volatile Thread writerThread;
+    private volatile long lastTrimCheckMs;
+    private long cachedFileLength = 0;
 
     /** 宿主 dataDir 确定后（onPackageReady）才赋值；此前只走通道 1/2。 */
     private volatile File statusFile;
@@ -37,6 +45,64 @@ public final class ModuleLog {
 
     public void setStatusFile(File file) {
         this.statusFile = file;
+        ensureWriterStarted();
+    }
+
+    private void ensureWriterStarted() {
+        if (writerThread != null) return;
+        synchronized (statusLock) {
+            if (writerThread != null) return;
+            Thread t = new Thread(this::writerLoop, "dtou-module-log-writer");
+            t.setDaemon(true);
+            writerThread = t;
+            t.start();
+        }
+    }
+
+    private void writerLoop() {
+        try {
+            for (;;) {
+                String text;
+                try {
+                    text = pendingLines.take();
+                } catch (InterruptedException e) {
+                    continue;
+                }
+                File f = statusFile;
+                if (f == null) continue;
+                try {
+                    writeLineDirect(f, text);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void writeLineDirect(File f, String text) throws Exception {
+        File dir = f.getParentFile();
+        if (dir != null && !dir.isDirectory()) dir.mkdirs();
+        long now = System.currentTimeMillis();
+        // Check file length every second instead of on every line to avoid stat() storms.
+        if (now - lastTrimCheckMs > 1000L) {
+            lastTrimCheckMs = now;
+            cachedFileLength = f.exists() ? f.length() : 0L;
+        }
+        byte[] bytes = (timeFormat.format(new Date(now)) + " " + text + "\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // Account in UTF-8 bytes. The old char-count estimate also added the line twice and made
+        // Chinese-heavy logs rotate long before reaching the advertised limit.
+        if (cachedFileLength + bytes.length > MAX_STATUS_BYTES) {
+            trim(f);
+            cachedFileLength = f.length();
+        }
+        FileOutputStream fos = new FileOutputStream(f, true);
+        try {
+            fos.write(bytes);
+        } finally {
+            fos.close();
+        }
+        cachedFileLength += bytes.length;
     }
 
     public void verbose(String message) {
@@ -83,38 +149,29 @@ public final class ModuleLog {
     private void appendStatus(String text) {
         File f = statusFile;
         if (f == null) return;
-        try {
-            synchronized (statusLock) {
-                if (f.length() > MAX_STATUS_BYTES) trim(f);
-                f.getParentFile().mkdirs();
-                appendUtf8(f, timeFormat.format(new Date()) + " " + text + "\n");
-            }
-        } catch (Throwable ignored) {
-            // 诊断通道永远不能反过来影响宿主。
-        }
-    }
-
-    private static void appendUtf8(File f, String text) throws Exception {
-        java.io.FileOutputStream fo = new java.io.FileOutputStream(f, true);
-        try {
-            fo.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        } finally {
-            fo.close();
+        ensureWriterStarted();
+        // Non-blocking enqueue on caller thread; disk I/O happens on the dedicated daemon writer.
+        if (!pendingLines.offer(text)) {
+            droppedStatusLines.incrementAndGet();
         }
     }
 
     private static void trim(File f) {
         try {
-            String all = new String(java.nio.file.Files.readAllBytes(f.toPath()),
-                    java.nio.charset.StandardCharsets.UTF_8);
-            String tail = all.length() > KEEP_STATUS_BYTES
-                    ? all.substring(all.length() - KEEP_STATUS_BYTES) : all;
-            int cut = tail.indexOf('\n');
-            String kept = (cut >= 0 && cut + 1 < tail.length()) ? tail.substring(cut + 1) : tail;
-            String marker = "... older lines dropped (file exceeded "
-                    + (MAX_STATUS_BYTES / 1024) + " KB) ...\n";
-            java.nio.file.Files.write(f.toPath(),
-                    (marker + kept).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] all = java.nio.file.Files.readAllBytes(f.toPath());
+            int start = Math.max(0, all.length - KEEP_STATUS_BYTES);
+            // Never begin in the middle of a UTF-8 code point.
+            while (start < all.length && (all[start] & 0xc0) == 0x80) start++;
+            int newline = start;
+            while (newline < all.length && all[newline] != '\n') newline++;
+            if (newline < all.length) start = newline + 1;
+            byte[] marker = ("... older lines dropped (file exceeded "
+                    + (MAX_STATUS_BYTES / 1024) + " KB) ...\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] kept = new byte[marker.length + all.length - start];
+            System.arraycopy(marker, 0, kept, 0, marker.length);
+            System.arraycopy(all, start, kept, marker.length, all.length - start);
+            java.nio.file.Files.write(f.toPath(), kept);
         } catch (Throwable ignored) {
             // 无法裁剪时保留原文件；下次追加继续受限。
         }

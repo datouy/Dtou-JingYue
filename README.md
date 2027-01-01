@@ -3,8 +3,17 @@
 番茄免费小说 / 番茄畅听 / 红果免费短剧 / 红果免费漫剧 去广告项目。
 
 - **Android root 最强版**：LSPosed 模块（Modern libxposed API 102），在宿主进程内前置拦截广告判定、短剧免广权益、电商推荐与界面推广；覆盖四个宿主 App，功能最完整。
-- **Android 免 root 最强版**：独立本地 VPN/DNS 过滤 APK，内置 27 条基础规则 + 2,000+ 条 AdGuard 扩展规则、命中统计、增强开关，并提供可选的广告页自动上滑辅助。
+- **Android 免 root 最强版**：独立本地 VPN + SOCKS5 网关 APK，只接管番茄/红果系 App 的流量；支持 DNS 拦截、IP 直连 SNI/Host 识别、命中统计、增强规则热刷新和可选广告页自动看护。
 - **iPhone 最强免越狱版**：2,000+ 域名系统级 DNS / 代理过滤包，附一键安装的加密 DNS 描述文件和中文指南；只需安装一个 `.mobileconfig`。
+
+## v1.0.5 新版特性
+
+- **免 root 深度本地转发**：目标 App 的 TCP 与 DNS 进入本地 TUN/SOCKS5 网关；域名命中直接拒绝，IP 直连检查 TLS SNI 和 HTTP Host，未命中连接原样直连，不经过外部 VPN 服务器。
+- **更完整的广告请求识别**：SNI/Host 检查覆盖全部 TCP 端口并归一化末尾根点；主动丢弃目标 App 的 QUIC 请求，让连接回退到可审计的 TCP；正常 DNS 按“当前网络 DNS → 阿里 → 腾讯”回退。
+- **规则匹配与使用体验**：扁平哈希表 + Bloom 预筛加快 2,000+ 域名匹配，增加实时拦截统计、最近命中和增强规则开关；正片视频 CDN、基础设施域名和主业务域拥有高优先级白名单。
+- **零感无障碍看护**：识别红果开屏、广告容器、流内广告和倒计时；纯 Java 节点扫描、窗口状态复核与误操作保护减少卡顿和误上滑，用户主动激励流程继续保留。
+- **root 模块性能优化**：热路径直接读取 Hook 参数、缓存反射与 Gson 配置处理计划，减少非广告调用开销；宿主升级时每条 hook 独立降级。
+- **稳定性与发布质量**：修复倒计时消失后误上滑、UDP 控制连接残留、启动失败资源回滚、日志 UTF-8 截断和合集校验问题；发布前统一执行 39 项单元测试、双模块 lint、Java 与三 ABI 原生库编译。
 
 ## 下载
 
@@ -12,11 +21,11 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| 三端合集 | [DtouJingYue-Release-v1.0.4.zip](dist/DtouJingYue-Release-v1.0.4.zip) | 一次下载全部版本：中文先看指南 + root APK + 免 root APK + iPhone 包 + 校验值 |
-| Android（免 root 最强版） | [DtouJingYue-NoRoot-v1.0.4.apk](dist/DtouJingYue-NoRoot-v1.0.4.apk) | 独立本地 VPN/DNS APK：2,000+ 规则、拦截统计、增强开关、可选自动上滑 |
-| Android（root 最强版） | [DtouJingYue-v1.0.4.apk](dist/DtouJingYue-v1.0.4.apk) | LSPosed 完整版（arm64-v8a，Android 8.0+）：四宿主、红果短剧免广权益前置拦截 |
-| Android（免 root 手动规则） | [DtouJingYue-Android-NoRoot-v1.0.4.zip](dist/DtouJingYue-Android-NoRoot-v1.0.4.zip) | 给已有 AdGuard / RethinkDNS / NextDNS 用户的完整规则包 |
-| iPhone | [DtouJingYue-iOS-v1.0.4.zip](dist/DtouJingYue-iOS-v1.0.4.zip) | 2,000+ 域名：加密 DNS 描述文件 + AdGuard / Surge / Loon / Stash / Quantumult X / NextDNS 规则 |
+| 三端合集 | [DtouJingYue-Release-v1.0.5.zip](dist/DtouJingYue-Release-v1.0.5.zip) | 一次下载全部版本：中文先看指南 + root APK + 免 root APK + iPhone 包 + 校验值 |
+| Android（免 root 最强版） | [DtouJingYue-NoRoot-v1.0.5.apk](dist/DtouJingYue-NoRoot-v1.0.5.apk) | 本地 VPN + SOCKS5：2,000+ 规则、SNI/Host 拦截、统计、增强开关、可选自动看护 |
+| Android（root 最强版） | [DtouJingYue-v1.0.5.apk](dist/DtouJingYue-v1.0.5.apk) | LSPosed 完整版（arm64-v8a，Android 8.0+）：四宿主、红果短剧免广权益前置拦截 |
+| Android（免 root 手动规则） | [DtouJingYue-Android-NoRoot-v1.0.5.zip](dist/DtouJingYue-Android-NoRoot-v1.0.5.zip) | 给已有 AdGuard / RethinkDNS / NextDNS 用户的完整规则包 |
+| iPhone | [DtouJingYue-iOS-v1.0.5.zip](dist/DtouJingYue-iOS-v1.0.5.zip) | 2,000+ 域名：加密 DNS 描述文件 + AdGuard / Surge / Loon / Stash / Quantumult X / NextDNS 规则 |
 | iPhone（单文件） | [DtouJingYue-AdGuard-DNS.mobileconfig](dist/DtouJingYue-AdGuard-DNS.mobileconfig) | 可直接发到 iPhone 安装的加密 DNS 描述文件 |
 
 - Android 校验值：[SHA256SUMS.txt](dist/SHA256SUMS.txt)
@@ -35,7 +44,7 @@
 
 ### 安装步骤
 
-1. 安装 [DtouJingYue-v1.0.4.apk](dist/DtouJingYue-v1.0.4.apk)。
+1. 安装 [DtouJingYue-v1.0.5.apk](dist/DtouJingYue-v1.0.5.apk)。
 2. 打开桌面上的 **Dtou 静阅**，首次启动会自动尝试打开 LSPosed / Vector 管理器；若系统弹出 root 授权，请允许。之后也可随时点 **打开 LSPosed 管理器** 再次进入。
 3. 在 LSPosed 管理器中启用 **Dtou 静阅**，确认作用域包含：
    - 番茄免费小说 <code>com.dragon.read</code>
@@ -45,7 +54,7 @@
 4. 在 LSPosed 中把该模块的更新/作用域应用后，**强制停止**目标 App，再重新打开。
 5. 后续可在 **Dtou 静阅** 主界面开关各项功能（默认全部开启）。开关在 hook 安装阶段读取，修改后需要再次强制停止目标 App 再打开。
 
-> 1.0.4（versionCode 5）可直接覆盖安装 1.0.3、1.0.2、1.0.1、1.0.0 及今后使用同一签名密钥的重打包版本。手机之前安装过的临时测试版若签名不同，卸载一次再安装即可。
+> 1.0.5（versionCode 6）可直接覆盖安装 1.0.5、1.0.3、1.0.2、1.0.1、1.0.0 及今后使用同一签名密钥的重打包版本。手机之前安装过的临时测试版若签名不同，卸载一次再安装即可。
 
 ### Android 功能
 
@@ -65,25 +74,25 @@
 
 ## Android 免 root 怎么用
 
-最简单的方式是直接安装 [DtouJingYue-NoRoot-v1.0.4.apk](dist/DtouJingYue-NoRoot-v1.0.4.apk)：
+最简单的方式是直接安装 [DtouJingYue-NoRoot-v1.0.5.apk](dist/DtouJingYue-NoRoot-v1.0.5.apk)：
 
 1. 把 APK 发到 Android 手机并安装，按系统提示允许安装未知来源应用。
 2. 打开「Dtou 静阅 · 免 Root」，点击 **开启过滤**。
 3. 第一次会弹出 Android 的 VPN 连接授权，点允许。状态栏出现 VPN / 钥匙图标后即开始过滤。
 4. 要关闭时，点 App 或通知里的 **停止过滤**。
 
-v1.0.4 默认启用增强规则，首页会显示实际 DNS 查询数、拦截数、最近拦截域名和已加载规则数；遇到极少数 App 异常时，可以只关闭「增强规则」，不需要卸载。
+v1.0.5 默认启用增强规则，首页会显示实际放行/拦截连接数、最近拦截域名和已加载规则数；遇到极少数 App 异常时，可以只关闭「增强规则」，不需要卸载。
 
-「红果广告页自动上滑」是可选辅助功能：需要在系统无障碍设置中手动开启，只处理红果短剧的「上滑继续观看短剧 / 倒计时」页面。它是广告出现后的自动手势，不会把站内广告变成不存在。
+「零感广告看护」是可选辅助功能：需要在系统无障碍设置中手动开启。它只在红果短剧/漫剧识别开屏、广告容器、流内提示和倒计时，优先点击跳过，必要时才执行返回或上滑；用户主动点击的激励流程会被保护。
 
-它是本地 DNS 过滤，不会把普通上网流量转发到外部 VPN 服务器。未命中规则的 DNS 查询发往阿里公共 DNS `223.5.5.5`，失败时回退腾讯公共 DNS `119.29.29.29`。
+它使用本地 TUN + SOCKS5 网关，只接管 `com.dragon.read`、`com.xs.fm`、`com.phoenix.read`、`com.kylin.read` 四个 App 的网络流量；微信、支付宝、浏览器和其他 App 不进入该 VPN，也不会把流量转发到外部 VPN 服务器。未命中规则的连接直接访问目标，正常 DNS 优先使用当前网络下发的服务器，超时后依次回退阿里 `223.5.5.5` 和腾讯 `119.29.29.29`。
 
 这条路线不修改目标 App，但只能减少独立广告域名请求：
 
 - 「红果优选 / 剧同款好物」这类宿主自营推荐卡片通常仍会显示；
-- 截图里的全屏贷款广告如果走独立广告域可以减少或拦截，如果由红果主业务接口直接下发则仍会保留；
-- 同一时间只能启用一个 VPN；使用前请关闭其他 VPN，浏览器 DoH 或系统私人 DNS 也可能绕过本地过滤；
-- 如果登录、图片、选集或播放异常，请停止过滤。
+- 走独立广告域名或可识别 SNI/Host 的请求会被拦截；由主业务接口直接下发且共用白名单域名的站内广告仍可能保留；
+- 为促使目标 App 回退 TCP，当前版本会丢弃目标 App 的非 DNS UDP（包括 QUIC）；少数直播、语音或游戏功能可能受影响；
+- 同一时间只能启用一个 VPN；使用前请关闭其他 VPN。遇到登录、图片、选集或播放异常时，请停止过滤。
 
 已有 AdGuard / RethinkDNS 的用户仍可使用手动规则包，压缩包内附使用说明。
 
@@ -93,7 +102,7 @@ v1.0.4 默认启用增强规则，首页会显示实际 DNS 查询数、拦截�
 | --- | --- | --- |
 | Android 已 root + LSPosed | Android root 最强版 APK | 最完整：可渲染前拦截红果短剧站内广告和电商推荐 |
 | Android 未 root | Android 免 root 最强版 APK | 拦截大量独立广告/跟踪域名，可选广告页自动上滑；不能可靠去站内主业务广告 |
-| iPhone 未越狱 | iOS v1.0.4 包或单文件 `.mobileconfig` | 系统级域名过滤；安装最简单，但无法修改 App 内部广告逻辑 |
+| iPhone 未越狱 | iOS v1.0.5 包或单文件 `.mobileconfig` | 系统级域名过滤；安装最简单，但无法修改 App 内部广告逻辑 |
 
 三端能力不能互相等价：root + LSPosed 是完整方案，另外两版是把“不 root / 不越狱”条件下能做到的能力做到尽量强，并如实标明边界。
 
@@ -116,7 +125,7 @@ v1.0.4 默认启用增强规则，首页会显示实际 DNS 查询数、拦截�
 
 ### 高级：已有代理 App / NextDNS
 
-<code>DtouJingYue-iOS-v1.0.4.zip</code> 内还包含：
+<code>DtouJingYue-iOS-v1.0.5.zip</code> 内还包含：
 
 - <code>rules/domains.txt</code>：适合 NextDNS Denylist / AdGuard Home；
 - <code>rules/adguard.txt</code>：AdGuard 语法规则，适合 AdGuard Home / AdGuard Pro / AdGuard DNS 用户规则；
@@ -124,7 +133,7 @@ v1.0.4 默认启用增强规则，首页会显示实际 DNS 查询数、拦截�
 - <code>rules/quantumultx.conf</code>：Quantumult X <code>[filter_local]</code> 规则；
 - <code>README.md</code> / <code>rules/NOTICE.md</code>：安装说明、规则来源与许可证。
 
-v1.0.4 共包含 2,078 个域名：基础清单针对番茄 / 红果常见广告网络，扩展清单筛选自 AdGuard Mobile、AdGuard Chinese 与 AdGuard DNS Filter。详细说明和限制见 [ios/README.md](ios/README.md)。
+v1.0.5 共包含 2,078 个域名：基础清单针对番茄 / 红果常见广告网络，扩展清单筛选自 AdGuard Mobile、AdGuard Chinese 与 AdGuard DNS Filter。详细说明和限制见 [ios/README.md](ios/README.md)。
 
 ### iPhone 版的限制
 
@@ -184,13 +193,21 @@ adb shell su -c 'echo trace.positions=1 >> /data/data/com.dragon.read/cache/jing
 
 ## 构建
 
+改动后先运行一条命令的本地质量门禁：
+
+~~~powershell
+.\scripts\verify.ps1
+~~~
+
+它会核对各模块版本是否一致，并运行免 Root 单元测试、两个模块的 lint，以及 Java 与免 Root 原生库编译。`module.prop` 是版本号的唯一来源；构建脚本会拒绝把旧版本 APK 贴上另一个版本号。
+
 ### 一键生成三端发布包
 
 ~~~powershell
 .\scripts\build-release.ps1
 ~~~
 
-会分别构建 Android root APK、Android 免 root APK、iOS 过滤包和手动规则包，最后生成 `dist/DtouJingYue-Release-v1.0.4.zip` 与 `dist/SHA256SUMS-All.txt`。合集内包含中文 `先看我-安装指南.md`。
+会分别构建 Android root APK、Android 免 root APK、iOS 过滤包和手动规则包，最后生成 `dist/DtouJingYue-Release-v1.0.5.zip` 与 `dist/SHA256SUMS-All.txt`。合集内包含中文 `先看我-安装指南.md`。
 
 ### Android APK
 
@@ -210,7 +227,7 @@ $env:ANDROID_HOME = '<你的 Android SDK 目录>'
 ./gradlew.bat :app:assembleRelease
 ~~~
 
-macOS / Linux 使用 <code>./gradlew :app:assembleRelease</code>，也可以在 Android Studio 打开项目执行 <code>assembleRelease</code>。产物：<code>app/build/outputs/apk/release/app-release.apk</code>；脚本会复制为 <code>dist/DtouJingYue-v1.0.4.apk</code> 并更新 <code>dist/SHA256SUMS.txt</code>。
+macOS / Linux 使用 <code>./gradlew :app:assembleRelease</code>，也可以在 Android Studio 打开项目执行 <code>assembleRelease</code>。产物：<code>app/build/outputs/apk/release/app-release.apk</code>；脚本会复制为 <code>dist/DtouJingYue-v1.0.5.apk</code> 并更新 <code>dist/SHA256SUMS.txt</code>。
 
 ### 签名与跨电脑打包
 
@@ -227,7 +244,7 @@ keyPassword=你的密码
 
 也可以用环境变量 <code>DTOU_KEYSTORE_PATH</code>、<code>DTOU_STORE_PASSWORD</code>、<code>DTOU_KEY_ALIAS</code>、<code>DTOU_KEY_PASSWORD</code>。没有提供密钥时 <code>assembleRelease</code> 会产出未签名 APK，<code>scripts/build.ps1</code> 会报错提示配置。
 
-- 当前版本为 <code>1.0.4</code>（versionCode <code>5</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用同一私钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装；
+- 当前版本为 <code>1.0.5</code>（versionCode <code>6</code>），applicationId 为 <code>com.dtou.hook</code>；只要沿用同一私钥与包名，在任何电脑 / Android Studio / CI 上重新打包的 APK 签名一致，可互相覆盖安装；
 - 不要把 <code>keystore.properties</code>、keystore 或密码提交到仓库；
 - 该签名密钥曾经随公开仓库暴露过，应视为已泄露。如果发布场景需要防伪造，请生成新的专用密钥；旧用户需要卸载一次再安装新签名包。
 
@@ -239,7 +256,7 @@ keyPassword=你的密码
 .\scripts\build-nonroot.ps1
 ~~~
 
-会生成 <code>dist/DtouJingYue-NoRoot-v1.0.4.apk</code> 与 <code>dist/SHA256SUMS-NoRoot.txt</code>。
+会生成 <code>dist/DtouJingYue-NoRoot-v1.0.5.apk</code> 与 <code>dist/SHA256SUMS-NoRoot.txt</code>。
 
 手动 AdGuard / RethinkDNS 规则包：
 
@@ -249,7 +266,7 @@ keyPassword=你的密码
 .\android\build-android-nonroot.ps1
 ~~~
 
-会检查规则语法、重复项和关键广告域，并生成 <code>dist/DtouJingYue-Android-NoRoot-v1.0.4.zip</code> 与 <code>dist/SHA256SUMS-Android-NoRoot.txt</code>。
+会检查规则语法、重复项和关键广告域，并生成 <code>dist/DtouJingYue-Android-NoRoot-v1.0.5.zip</code> 与 <code>dist/SHA256SUMS-Android-NoRoot.txt</code>。
 
 ### iPhone 过滤包
 
@@ -259,14 +276,14 @@ keyPassword=你的密码
 ./ios/build-ios.ps1
 ~~~
 
-会校验 <code>mobileconfig</code> XML 和规则数量，并生成 <code>dist/DtouJingYue-iOS-v1.0.4.zip</code>、<code>dist/DtouJingYue-AdGuard-DNS.mobileconfig</code>、<code>dist/SHA256SUMS-iOS.txt</code>。
+会校验 <code>mobileconfig</code> XML 和规则数量，并生成 <code>dist/DtouJingYue-iOS-v1.0.5.zip</code>、<code>dist/DtouJingYue-AdGuard-DNS.mobileconfig</code>、<code>dist/SHA256SUMS-iOS.txt</code>。
 
 ## 目录结构
 
 ~~~text
 Dtou-JingYue/
 ├─ app/                              Android LSPosed 模块源码
-├─ nonroot/                          Android 免 root 本地 VPN/DNS 过滤 APK
+├─ nonroot/                          Android 免 root 本地 VPN/SOCKS5 深度过滤 APK
 │  ├─ src/main/java/                 VpnService、DNS 包处理与域名过滤
 │  ├─ src/main/assets/               基础规则 + 扩展规则 + 可选无障碍辅助
 │  └─ build.gradle.kts               独立 APK 构建配置

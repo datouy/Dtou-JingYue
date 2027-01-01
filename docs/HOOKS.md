@@ -97,6 +97,7 @@ DexKit 不可用时回退旧方法名。
 | `...inspire.impl.NovelRewardAdDependImpl` | `hasNoAdFollAllScene`、`isNoAd` |
 | `com.dragon.read.component.NsAdDependImpl` | `readerIsAdFree`、`audioIsAdFree` |
 | `com.dragon.read.ad.util.AdUtil` | `readerIsAdFree` |
+| `com.dragon.read.ad.shortseries.privilege.b`（红果系） | `i(String)`、`j(String)`、`h()` → true；让 OneStop 在广告回包/缓存消费/创建 View 前丢弃短剧中插 |
 
 ### 1.8 附加闸门规则表
 
@@ -122,8 +123,14 @@ DexKit 不可用时回退旧方法名。
 | `hongguo-main-feed-ad-hide` | `androidx.recyclerview.widget.RecyclerView#dispatchChildAttached(View)` | RecyclerView id == `hap` 且 child 子树含 `fzp` → GONE + lp.height=0，随后放行原方法 |
 | `hongguo-main-feed-ad-measure-zero:<cls>` | 命中广告 item 的运行类 `onMeasure(int,int)`（后置） | 把测量高度压成 0 |
 | `hongguo-bottom-tab-hide` | `com.dragon.read.widget.BottomTabBarLayout#b2(bt5.h)` | tab view id == `aqp`(福利) / `aqr`(商城) → 不 proceed |
+| `hongguo-relate-product-off:ab` | `com.dragon.read.base.ssconfig.SsConfigMgr#getABValue(String,Object)`（后置） | key == `playlet_same_product_stragegy_v679` 时把返回配置的 `toolEnable` 置 false |
+| `hongguo-relate-product-off:companion` | `...ecom.relateproduct.PlayletSameProductStragegy$a#a()`（后置） | 兜底把同一配置的 `toolEnable` 置 false |
 
 资源 id 名（`hap/fzp/aqp/aqr`）运行时用 `Resources.getIdentifier` 解析并缓存；解析不到只 WARN 一次。
+
+红果 7.5.1.32 的详情页「剧同款好物 / 红果优选」是电商推荐模块，不走广告 SDK，也不一定查询
+`checkAdAvailable`；旧版 View 详情页与 KMP 详情页都会先判断 `PlayletSameProductStragegy.toolEnable`。
+强制该字段为 false 后，宿主自己跳过模块注册，不保留空白占位。
 
 ## 3. XsFmHooks（`com.xs.fm` 番茄畅听）
 

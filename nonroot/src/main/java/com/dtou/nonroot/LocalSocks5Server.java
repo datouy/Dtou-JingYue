@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * 进程内本地 SOCKS5 网关（供 hev-socks5-tunnel 转发流量使用）。
@@ -60,9 +61,12 @@ public final class LocalSocks5Server {
 
     private static final int SNI_PEEK_TIMEOUT_MS = 350;
     private static final int UPSTREAM_CONNECT_TIMEOUT_MS = 4000;
+    private static final long DNS_RETRY_AFTER_MS = 650L;
+    private static final String[] PUBLIC_DNS_SERVERS = {"223.5.5.5", "119.29.29.29"};
 
     private final Protector protector;
     private final DirectDnsResolver dnsResolver;
+    private final InetSocketAddress[] dnsUpstreams;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
@@ -77,6 +81,22 @@ public final class LocalSocks5Server {
                              android.content.Context context) {
         this.protector = protector;
         this.dnsResolver = context != null ? new DirectDnsResolver(context) : null;
+        String[] servers = buildDnsServerList(physicalDnsServers);
+        dnsUpstreams = new InetSocketAddress[servers.length];
+        for (int i = 0; i < servers.length; i++) {
+            dnsUpstreams[i] = new InetSocketAddress(servers[i], 53);
+        }
+    }
+
+    static String[] buildDnsServerList(String[] preferred) {
+        java.util.LinkedHashSet<String> servers = new java.util.LinkedHashSet<>();
+        if (preferred != null) {
+            for (String server : preferred) {
+                if (server != null && isIpv4Literal(server.trim())) servers.add(server.trim());
+            }
+        }
+        servers.addAll(Arrays.asList(PUBLIC_DNS_SERVERS));
+        return servers.toArray(new String[0]);
     }
 
     public static long getBlockedCount() {
@@ -89,30 +109,37 @@ public final class LocalSocks5Server {
 
     public void start() throws IOException {
         if (!running.compareAndSet(false, true)) return;
-        serverSocket = new ServerSocket(0, 512, InetAddress.getByName("127.0.0.1"));
-        ThreadFactory factory = r -> {
-            Thread t = new Thread(r, "dtou-socks-worker");
-            t.setDaemon(true);
-            return t;
-        };
-        ThreadPoolExecutor tpe = new ThreadPoolExecutor(
-                16, 256, 30L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(1024), factory,
-                new ThreadPoolExecutor.CallerRunsPolicy());
-        tpe.allowCoreThreadTimeOut(true);
-        pool = tpe;
+        try {
+            serverSocket = new ServerSocket(0, 512, InetAddress.getByName("127.0.0.1"));
+            ThreadFactory factory = r -> {
+                Thread t = new Thread(r, "dtou-socks-worker");
+                t.setDaemon(true);
+                return t;
+            };
+            ThreadPoolExecutor tpe = new ThreadPoolExecutor(
+                    16, 256, 30L, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<>(1024), factory,
+                    new ThreadPoolExecutor.CallerRunsPolicy());
+            tpe.allowCoreThreadTimeOut(true);
+            pool = tpe;
 
-        ThreadFactory udpFactory = r -> {
-            Thread t = new Thread(r, "dtou-udp-session");
-            t.setDaemon(true);
-            return t;
-        };
-        // UDP 会话是长循环阻塞任务，必须使用独立线程池，绝不占用 TCP 工作线程！
-        udpPool = new ThreadPoolExecutor(0, 128, 60L, TimeUnit.SECONDS,
-                new SynchronousQueue<>(), udpFactory, new ThreadPoolExecutor.CallerRunsPolicy());
-        acceptThread = new Thread(this::acceptLoop, "dtou-socks-accept");
-        acceptThread.setDaemon(true);
-        acceptThread.start();
+            ThreadFactory udpFactory = r -> {
+                Thread t = new Thread(r, "dtou-udp-session");
+                t.setDaemon(true);
+                return t;
+            };
+            // UDP sessions block in receive loops, so they need their own executor.
+            udpPool = new ThreadPoolExecutor(0, 128, 60L, TimeUnit.SECONDS,
+                    new SynchronousQueue<>(), udpFactory, new ThreadPoolExecutor.CallerRunsPolicy());
+            acceptThread = new Thread(this::acceptLoop, "dtou-socks-accept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+        } catch (IOException | RuntimeException | Error failure) {
+            // The owner only receives this instance after start() succeeds. Roll back locally so
+            // a failed bind or thread-pool setup cannot leave an orphaned listener or "running" flag.
+            stop();
+            throw failure;
+        }
     }
 
     public int getPort() {
@@ -170,9 +197,43 @@ public final class LocalSocks5Server {
 
         boolean isDomain() {
             return destHost != null && destHost.indexOf('.') >= 0
-                    && !destHost.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")
+                    && !isIpv4Literal(destHost)
                     && destHost.indexOf(':') < 0;
         }
+    }
+
+    static boolean isIpv4Literal(String s) {
+        if (s == null || s.isEmpty()) return false;
+        int dots = 0;
+        int digitsInSegment = 0;
+        int segmentValue = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                if (++digitsInSegment > 3) return false;
+                segmentValue = segmentValue * 10 + (c - '0');
+                if (segmentValue > 255) return false;
+            } else if (c == '.') {
+                if (digitsInSegment == 0) return false;
+                dots++;
+                if (dots > 3) return false;
+                digitsInSegment = 0;
+                segmentValue = 0;
+            } else {
+                return false;
+            }
+        }
+        return dots == 3 && digitsInSegment > 0;
+    }
+
+    static String normalizeHostFast(String host) {
+        if (host == null) return null;
+        int len = host.length();
+        for (int i = 0; i < len; i++) {
+            char c = host.charAt(i);
+            if (c >= 'A' && c <= 'Z') return host.toLowerCase(java.util.Locale.ROOT);
+        }
+        return host;
     }
 
     private void handleConnection(Socket client) {
@@ -245,7 +306,7 @@ public final class LocalSocks5Server {
             if (req.isDomain()) {
                 protector.onAllowed(req.destHost);
             }
-            relayBidirectionalWithSniWatch(inSocket, upstream, req);
+            relayBidirectionalWithSniWatch(inSocket, upstream);
 
         } catch (Throwable ignored) {
         }
@@ -274,141 +335,22 @@ public final class LocalSocks5Server {
 
     private static final class PendingQuery {
         final int origId;
+        final int newId;
         final byte[] addrHdr;
         final InetSocketAddress hevAddr;
-        PendingQuery(int origId, byte[] addrHdr, InetSocketAddress hevAddr) {
+        final byte[] payload;
+        int nextUpstream;
+        long retryAtMs;
+
+        PendingQuery(int origId, int newId, byte[] addrHdr, InetSocketAddress hevAddr,
+                     byte[] payload, int nextUpstream, long retryAtMs) {
             this.origId = origId;
+            this.newId = newId;
             this.addrHdr = addrHdr;
             this.hevAddr = hevAddr;
-        }
-    }
-
-    private void handleUdpAssociate(Socket tcpClient, OutputStream cout, InputStream cin) {
-        DatagramSocket netSock = null;
-        DatagramSocket hevSock = null;
-        try {
-            tcpClient.setSoTimeout(0);
-            netSock = new DatagramSocket();
-            protector.protect(netSock);
-            netSock.setSoTimeout(800);
-
-            hevSock = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
-            int localPort = hevSock.getLocalPort();
-
-            byte[] reply = new byte[10];
-            reply[0] = 0x05;
-            reply[1] = 0x00;
-            reply[3] = 0x01;
-            reply[4] = 127; reply[5] = 0; reply[6] = 0; reply[7] = 1;
-            reply[8] = (byte) ((localPort >> 8) & 0xff);
-            reply[9] = (byte) (localPort & 0xff);
-            synchronized (cout) {
-                cout.write(reply);
-                cout.flush();
-            }
-
-            final DatagramSocket hs = hevSock;
-            final DatagramSocket ns = netSock;
-            final AtomicBoolean alive = new AtomicBoolean(true);
-            final Map<Integer, PendingQuery> idMap = new ConcurrentHashMap<>();
-
-            // 从 223.5.5.5 收回包
-            Thread fromNet = new Thread(() -> {
-                byte[] rbuf = new byte[65535];
-                while (running.get() && alive.get() && !ns.isClosed()) {
-                    try {
-                        DatagramPacket dp = new DatagramPacket(rbuf, rbuf.length);
-                        ns.receive(dp);
-                        if (dp.getLength() < 12) continue;
-                        int newId = ((dp.getData()[0] & 0xff) << 8) | (dp.getData()[1] & 0xff);
-                        PendingQuery pq = idMap.remove(newId);
-                        if (pq == null) continue;
-                        byte[] dns = Arrays.copyOf(dp.getData(), dp.getLength());
-                        dns[0] = (byte) ((pq.origId >> 8) & 0xff);
-                        dns[1] = (byte) (pq.origId & 0xff);
-                        byte[] out = new byte[3 + pq.addrHdr.length + dns.length];
-                        out[0] = 0; out[1] = 0; out[2] = 0;
-                        System.arraycopy(pq.addrHdr, 0, out, 3, pq.addrHdr.length);
-                        System.arraycopy(dns, 0, out, 3 + pq.addrHdr.length, dns.length);
-                        synchronized (hs) {
-                            hs.send(new DatagramPacket(out, out.length, pq.hevAddr));
-                        }
-                    } catch (java.net.SocketTimeoutException ignored) {
-                    } catch (Throwable t) {
-                        if (!alive.get()) break;
-                    }
-                }
-            }, "dtou-udp-from-net");
-            fromNet.setDaemon(true);
-            fromNet.start();
-
-            // TCP 控制连接关闭守护
-            Thread ctrlGuard = new Thread(() -> {
-                try {
-                    byte[] dummy = new byte[64];
-                    while (running.get() && alive.get()) {
-                        if (cin.read(dummy) < 0) break;
-                    }
-                } catch (Throwable ignored) {
-                } finally {
-                    alive.set(false);
-                    closeQuietly(hs);
-                    closeQuietly(ns);
-                }
-            }, "dtou-udp-ctrl-guard");
-            ctrlGuard.setDaemon(true);
-            ctrlGuard.start();
-
-            // 主循环收 hev UDP 包，统一发往 223.5.5.5（不回源到 198.18.0.2 死循环，也不直连私网）
-            byte[] buf = new byte[65535];
-            while (running.get() && alive.get() && !hs.isClosed()) {
-                try {
-                    hs.setSoTimeout(1000);
-                    DatagramPacket dp = new DatagramPacket(buf, buf.length);
-                    hs.receive(dp);
-                    int len = dp.getLength();
-                    if (len < 10) continue;
-                    int off = parseUdpHeaderOffset(buf, len);
-                    if (off < 0 || off > len) continue;
-                    int destPort = ((buf[off - 2] & 0xff) << 8) | (buf[off - 1] & 0xff);
-                    byte[] addrHdr = Arrays.copyOfRange(buf, 3, off);
-                    byte[] payload = Arrays.copyOfRange(buf, off, len);
-
-                    if (destPort != 53) continue; // QUIC 与非 DNS 全丢弃
-
-                    InetSocketAddress hevSrc = new InetSocketAddress(dp.getAddress(), dp.getPort());
-                    DnsPacket.Query parsed = DnsPacket.parseQuery(payload, 0, payload.length);
-                    if (parsed != null && AdBlockRules.isBlockedDomain(parsed.name)) {
-                        byte[] nx = DnsPacket.blockedResponse(payload, 0, payload.length, parsed);
-                        recordBlock("DNS拦截", parsed.name);
-                        byte[] out = new byte[3 + addrHdr.length + nx.length];
-                        System.arraycopy(addrHdr, 0, out, 3, addrHdr.length);
-                        System.arraycopy(nx, 0, out, 3 + addrHdr.length, nx.length);
-                        synchronized (hs) {
-                            hs.send(new DatagramPacket(out, out.length, hevSrc));
-                        }
-                        continue;
-                    }
-
-                    if (payload.length < 2) continue;
-                    int origId = ((payload[0] & 0xff) << 8) | (payload[1] & 0xff);
-                    int newId = globalDnsIdSeed.getAndIncrement() & 0xffff;
-                    payload[0] = (byte) ((newId >> 8) & 0xff);
-                    payload[1] = (byte) (newId & 0xff);
-                    if (idMap.size() > 256) idMap.clear();
-                    idMap.put(newId, new PendingQuery(origId, addrHdr, hevSrc));
-                    ns.send(new DatagramPacket(payload, payload.length,
-                            new InetSocketAddress("223.5.5.5", 53)));
-                } catch (java.net.SocketTimeoutException timeout) {
-                    if (!alive.get()) break;
-                } catch (Throwable t) {
-                    if (!alive.get()) break;
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            closeQuietly(hevSock);
-            closeQuietly(netSock);
+            this.payload = payload;
+            this.nextUpstream = nextUpstream;
+            this.retryAtMs = retryAtMs;
         }
     }
 
@@ -422,12 +364,15 @@ public final class LocalSocks5Server {
         DatagramSocket netSock = null;
         DatagramSocket hevSock = null;
         try {
-            tcpClient.setSoTimeout(0);
+            // The guard polls so server.stop() can reclaim both this thread and the TCP control
+            // socket even when a SOCKS client keeps the association open indefinitely.
+            tcpClient.setSoTimeout(1000);
             netSock = new DatagramSocket();
             protector.protect(netSock);
-            netSock.setSoTimeout(500);
+            netSock.setSoTimeout(100);
 
             hevSock = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+            hevSock.setSoTimeout(1000);
             int localPort = hevSock.getLocalPort();
 
             byte[] reply = new byte[10];
@@ -445,7 +390,11 @@ public final class LocalSocks5Server {
             final DatagramSocket hs = hevSock;
             final DatagramSocket ns = netSock;
             final AtomicBoolean alive = new AtomicBoolean(true);
-            final Map<Integer, PendingQuery> idMap = new ConcurrentHashMap<>();
+            final InetSocketAddress[] upstreams = dnsUpstreams;
+            // Fixed-size ring keyed by rewritten DNS ID. Atomic slots let the receive/retry thread
+            // clear only the exact query it completed while the tunnel thread keeps adding work.
+            final AtomicReferenceArray<PendingQuery> idRing = new AtomicReferenceArray<>(2048);
+            final AtomicInteger pendingQueries = new AtomicInteger();
 
             Thread fromNet = new Thread(() -> {
                 byte[] rbuf = new byte[65535];
@@ -454,9 +403,15 @@ public final class LocalSocks5Server {
                         DatagramPacket dp = new DatagramPacket(rbuf, rbuf.length);
                         ns.receive(dp);
                         if (dp.getLength() < 12) continue;
+                        if (!isConfiguredDnsServer(dp.getAddress(), upstreams)) continue;
                         int newId = ((dp.getData()[0] & 0xff) << 8) | (dp.getData()[1] & 0xff);
-                        PendingQuery pq = idMap.remove(newId);
+                        int slot = newId & (idRing.length() - 1);
+                        PendingQuery pq = idRing.get(slot);
                         if (pq == null) continue;
+                        // Clear only if slot still belongs to this ID generation (guard against collision)
+                        if (pq.newId != newId) continue;
+                        if (!idRing.compareAndSet(slot, pq, null)) continue;
+                        pendingQueries.decrementAndGet();
                         byte[] dns = Arrays.copyOf(dp.getData(), dp.getLength());
                         dns[0] = (byte) ((pq.origId >> 8) & 0xff);
                         dns[1] = (byte) (pq.origId & 0xff);
@@ -468,6 +423,9 @@ public final class LocalSocks5Server {
                             hs.send(new DatagramPacket(out, out.length, pq.hevAddr));
                         }
                     } catch (java.net.SocketTimeoutException ignored) {
+                        if (pendingQueries.get() > 0) {
+                            retryPendingQueries(idRing, pendingQueries, ns, upstreams, alive);
+                        }
                     } catch (Throwable t) {
                         if (!alive.get()) break;
                     }
@@ -480,7 +438,11 @@ public final class LocalSocks5Server {
                 try {
                     byte[] dummy = new byte[64];
                     while (running.get() && alive.get()) {
-                        if (cin.read(dummy) < 0) break;
+                        try {
+                            if (cin.read(dummy) < 0) break;
+                        } catch (java.net.SocketTimeoutException ignored) {
+                            // Re-check running/alive once per second.
+                        }
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -495,7 +457,6 @@ public final class LocalSocks5Server {
             byte[] buf = new byte[65535];
             while (running.get() && alive.get() && !hs.isClosed()) {
                 try {
-                    hs.setSoTimeout(1000);
                     DatagramPacket dp = new DatagramPacket(buf, buf.length);
                     hs.receive(dp);
                     int len = dp.getLength();
@@ -527,10 +488,14 @@ public final class LocalSocks5Server {
                     int newId = globalDnsIdSeed.getAndIncrement() & 0xffff;
                     payload[0] = (byte) ((newId >> 8) & 0xff);
                     payload[1] = (byte) (newId & 0xff);
-                    if (idMap.size() > 512) idMap.clear();
-                    idMap.put(newId, new PendingQuery(origId, addrHdr, hevSrc));
-                    ns.send(new DatagramPacket(payload, payload.length,
-                            new InetSocketAddress("223.5.5.5", 53)));
+                    long nowMs = monotonicMs();
+                    PendingQuery pending = new PendingQuery(origId, newId, addrHdr, hevSrc,
+                            payload, 1, nowMs + DNS_RETRY_AFTER_MS);
+                    PendingQuery replaced = idRing.getAndSet(newId & (idRing.length() - 1), pending);
+                    if (replaced == null) pendingQueries.incrementAndGet();
+                    synchronized (ns) {
+                        ns.send(new DatagramPacket(payload, payload.length, upstreams[0]));
+                    }
                 } catch (java.net.SocketTimeoutException timeout) {
                     if (!alive.get()) break;
                 } catch (Throwable t) {
@@ -541,7 +506,44 @@ public final class LocalSocks5Server {
         } finally {
             closeQuietly(hevSock);
             closeQuietly(netSock);
+            closeQuietly(tcpClient);
         }
+    }
+
+    private static void retryPendingQueries(AtomicReferenceArray<PendingQuery> idRing,
+                                            AtomicInteger pendingQueries,
+                                            DatagramSocket socket,
+                                            InetSocketAddress[] upstreams,
+                                            AtomicBoolean alive) {
+        long nowMs = monotonicMs();
+        for (int slot = 0; slot < idRing.length() && alive.get() && !socket.isClosed(); slot++) {
+            PendingQuery pending = idRing.get(slot);
+            if (pending == null || nowMs < pending.retryAtMs) continue;
+            if (pending.nextUpstream >= upstreams.length) {
+                pending.retryAtMs = Long.MAX_VALUE;
+                continue;
+            }
+            InetSocketAddress upstream = upstreams[pending.nextUpstream++];
+            pending.retryAtMs = nowMs + DNS_RETRY_AFTER_MS;
+            try {
+                synchronized (socket) {
+                    socket.send(new DatagramPacket(pending.payload, pending.payload.length, upstream));
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static boolean isConfiguredDnsServer(InetAddress address, InetSocketAddress[] servers) {
+        if (address == null) return false;
+        for (InetSocketAddress server : servers) {
+            if (address.equals(server.getAddress())) return true;
+        }
+        return false;
+    }
+
+    private static long monotonicMs() {
+        return System.nanoTime() / 1_000_000L;
     }
 
     private static int parseUdpHeaderOffset(byte[] buf, int len) {
@@ -556,17 +558,6 @@ public final class LocalSocks5Server {
         else return -1;
         p += 2;
         return p <= len ? p : -1;
-    }
-
-    private static String resolveRealDnsServer(byte[] addrHdr) {
-        if (addrHdr.length >= 7 && addrHdr[0] == 1) {
-            String ip = (addrHdr[1] & 0xff) + "." + (addrHdr[2] & 0xff) + "."
-                    + (addrHdr[3] & 0xff) + "." + (addrHdr[4] & 0xff);
-            if ("198.18.0.2".equals(ip)) return "223.5.5.5";
-            // 如果目标本身就是公网 DNS，直接透传到该 DNS 服务器（保持 TTNet HTTPDNS 自己的调度策略）
-            return ip;
-        }
-        return "223.5.5.5";
     }
 
     // ======================== 工具方法 ========================
@@ -589,7 +580,7 @@ public final class LocalSocks5Server {
             if (len <= 0) return null;
             byte[] hb = readFully(cin, len);
             if (hb == null) return null;
-            req.destHost = new String(hb, StandardCharsets.US_ASCII).toLowerCase();
+            req.destHost = normalizeHostFast(new String(hb, StandardCharsets.US_ASCII));
         } else if (atyp == 4) {
             byte[] ipb = readFully(cin, 16);
             if (ipb == null) return null;
@@ -604,74 +595,80 @@ public final class LocalSocks5Server {
         return req;
     }
 
-    private void relayBidirectionalWithSniWatch(final Socket client, final Socket upstream,
-                                                final SocksRequest req) {
-        final Thread current = Thread.currentThread();
-        final boolean sniffSni = (req.destPort == 443 || req.destPort == 80 || req.destPort == 8443);
-        final AtomicBoolean upstreamOpen = new AtomicBoolean(true);
-
-        // 上行：客户端 -> 上游（实时直通 + 旁路复制首包解析 SNI，发现广告立刻掐断）
+    private void relayBidirectionalWithSniWatch(final Socket client, final Socket upstream) {
+        // Uplink: client -> upstream. First 4KB inspected BEFORE any byte reaches upstream,
+        // so ad connections do not even receive a TCP ClientHello / HTTP request from us.
         Thread reverse = new Thread(() -> {
             try {
                 InputStream in = client.getInputStream();
                 OutputStream out = upstream.getOutputStream();
-                byte[] buf = new byte[32768];
-                ByteArrayOutputStream sniBuf = sniffSni ? new ByteArrayOutputStream(2048) : null;
-                boolean checked = !sniffSni;
 
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (n == 0) continue;
-                    out.write(buf, 0, n);
-                    out.flush();
+                byte[] sniffBuf = new byte[4096];
+                int sniffed = 0;
+                // Only the first packet gets the short peek deadline. After inspection, the
+                // client timeout is cleared so long-lived streaming/WebSocket connections are
+                // never closed merely because they are idle for six seconds.
+                client.setSoTimeout(SNI_PEEK_TIMEOUT_MS);
+                try {
+                    while (sniffed < sniffBuf.length) {
+                        int n = in.read(sniffBuf, sniffed, sniffBuf.length - sniffed);
+                        if (n < 0) break;
+                        if (n == 0) continue;
+                        sniffed += n;
 
-                    if (!checked) {
-                        try {
-                            int take = Math.min(n, 4096 - sniBuf.size());
-                            if (take > 0) sniBuf.write(buf, 0, take);
-                            byte[] data = sniBuf.toByteArray();
-                            if (isPossibleTlsOrHttp(data)) {
-                                if (isSniOrHttpReady(data) || data.length >= 2048) {
-                                    checked = true;
-                                    TlsSniExtractor.PeekResult pr = TlsSniExtractor.parse(data);
-                                    String host = pr.host();
-                                    if (host != null && AdBlockRules.isBlockedHttpPath(host, pr.httpPath)) {
-                                        recordBlock("SNI广告域", host);
-                                        closeQuietly(upstream);
-                                        closeQuietly(client);
-                                        current.interrupt();
-                                        return;
-                                    }
-                                }
-                            } else {
-                                checked = true; // 非 TLS/HTTP 协议不再检查
-                            }
-                        } catch (Throwable ignored) {
-                            checked = true;
+                        byte b0 = sniffBuf[0];
+                        boolean tls = b0 == 0x16;
+                        boolean http = b0 == 'G' || b0 == 'P' || b0 == 'H' || b0 == 'O' || b0 == 'D' || b0 == 'C';
+                        if (!tls && !http) break;
+                        boolean ready = tls ? isTlsClientHelloComplete(sniffBuf, sniffed) : isHttpHeaderComplete(sniffBuf, sniffed);
+                        if (ready) break;
+                    }
+                } catch (java.net.SocketTimeoutException timeout) {
+                    // A slow first packet must be passed through untouched; the timeout was
+                    // only used to bound how long we wait to inspect optional SNI/Host.
+                } finally {
+                    client.setSoTimeout(0);
+                }
+
+                // Decide on the buffered bytes
+                if (sniffed > 0) {
+                    byte b0 = sniffBuf[0];
+                    if (b0 == 0x16) {
+                        String sni = TlsSniExtractor.extractSni(sniffBuf, 0, sniffed);
+                        if (sni != null && AdBlockRules.isBlockedNormalizedHost(sni)) {
+                            recordBlock("SNI广告域", sni);
+                            return; // finally closes both sockets without sending a single byte
+                        }
+                    } else {
+                        String httpHost = TlsSniExtractor.extractHttpHost(sniffBuf, 0, sniffed);
+                        String httpPath = TlsSniExtractor.extractHttpPath(sniffBuf, 0, sniffed);
+                        if (httpHost != null && AdBlockRules.isBlockedHttpPath(httpHost, httpPath)) {
+                            recordBlock("HTTP广告域", httpHost);
+                            return;
                         }
                     }
                 }
+
+                // Flush all buffered bytes verbatim to upstream (zero loss, exact order)
+                if (sniffed > 0) {
+                    out.write(sniffBuf, 0, sniffed);
+                    out.flush();
+                }
+                pump(in, out);
             } catch (Throwable ignored) {
             } finally {
                 closeQuietly(client);
                 closeQuietly(upstream);
-                current.interrupt();
             }
         }, "dtou-relay-up");
         reverse.setDaemon(true);
         reverse.start();
 
-        // 下行：上游 -> 客户端（纯实时直通，不做任何额外操作）
+        // Downlink: upstream -> client (pure passthrough; larger 64KB buffer reduces syscall count)
         try {
             InputStream in = upstream.getInputStream();
             OutputStream out = client.getOutputStream();
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (n == 0) continue;
-                out.write(buf, 0, n);
-                out.flush();
-            }
+            pumpWithBuffer(in, out, 65536);
         } catch (Throwable ignored) {
         } finally {
             closeQuietly(client);
@@ -679,19 +676,55 @@ public final class LocalSocks5Server {
         }
     }
 
+    private static void pump(InputStream in, OutputStream out) throws IOException {
+        pumpWithBuffer(in, out, 65536);
+    }
+
+    private static void pumpWithBuffer(InputStream in, OutputStream out, int size) throws IOException {
+        byte[] buf = new byte[size];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            if (n == 0) continue;
+            out.write(buf, 0, n);
+        }
+        out.flush();
+    }
+
+    private static boolean isTlsClientHelloComplete(byte[] d, int len) {
+        if (len < 5) return false;
+        int recordLen = ((d[3] & 0xff) << 8) | (d[4] & 0xff);
+        return len >= 5 + recordLen;
+    }
+
+    private static boolean isHttpHeaderComplete(byte[] d, int len) {
+        for (int i = 0; i <= len - 4; i++) {
+            if (d[i] == '\r' && d[i + 1] == '\n' && d[i + 2] == '\r' && d[i + 3] == '\n') return true;
+        }
+        return false;
+    }
     private void recordBlock(String reason, String host) {
         blockedCount.incrementAndGet();
         try {
             protector.onBlocked(reason, host);
         } catch (Throwable ignored) {
         }
-        android.util.Log.i("JingYueBlock", reason + " -> " + host);
+        // Logging is diagnostic only. It must never be able to abort the actual block response.
+        try {
+            long now = monotonicMs();
+            if (lastBlockLogAtMs == 0L || now - lastBlockLogAtMs >= BLOCK_LOG_INTERVAL_MS) {
+                lastBlockLogAtMs = now;
+                android.util.Log.i("JingYueBlock", reason + " -> " + host);
+            }
+        } catch (Throwable ignored) {
+        }
     }
+    private static final long BLOCK_LOG_INTERVAL_MS = 250L;
+    private static volatile long lastBlockLogAtMs;
 
     private InetAddress[] resolveProtected(String host) {
         if (host == null) return null;
         try {
-            if (host.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) {
+            if (isIpv4Literal(host)) {
                 return new InetAddress[]{InetAddress.getByName(host)};
             }
             if (dnsResolver != null) return dnsResolver.resolve(host);

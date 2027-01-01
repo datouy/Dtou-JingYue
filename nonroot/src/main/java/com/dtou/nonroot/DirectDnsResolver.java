@@ -10,6 +10,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -50,7 +51,7 @@ public final class DirectDnsResolver {
         } catch (Throwable ignored) {
         }
 
-        String key = host.toLowerCase();
+        String key = host.toLowerCase(Locale.ROOT);
         CacheEntry ce = cache.get(key);
         if (ce != null && ce.expireAt > System.currentTimeMillis()) return ce.addrs;
 

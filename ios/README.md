@@ -1,74 +1,54 @@
-# Dtou 静阅 - iPhone（iOS）系统级域名过滤版
+# Dtou 静阅 iPhone 版（不越狱、系统级域名过滤）
 
-这是给**未越狱 iPhone** 使用的版本，走第 1 条路线：系统级 DNS / 域名过滤。
+这是 iPhone 在不越狱前提下能做到的较强过滤方式：通过系统级加密 DNS 和可导入的广告域名规则工作。
+它不能修改红果、番茄 App 内部逻辑，因此无法像 Android root + LSPosed 那样在广告创建前拦截。
 
-它和 Android 版不是同一种东西：Android 版通过 LSPosed 注入宿主进程直接改广告判定；
-iOS 普通 App 不允许这种注入，所以这个版本只能在网络层拦截广告/跟踪域名。
+## v1.0.5 包含什么
 
-## 包里有什么
+- `DtouJingYue-AdGuard-DNS.mobileconfig`：可直接发到 iPhone 安装的加密 DNS 描述文件，默认使用 AdGuard DNS。
+- `rules/domains.txt`：2,078 个域名，一行一个，适合 NextDNS Denylist、RethinkDNS、AdGuard Home。
+- `rules/adguard.txt`：2,000+ 条 AdGuard DNS 语法规则，附带字节跳动广告通配兜底。
+- `rules/surge-loon-stash.conf`：Surge、Loon、Stash 的完整 `DOMAIN-SUFFIX` 规则。
+- `rules/quantumultx.conf`：Quantumult X 的完整 `[filter_local]` 规则。
+- `rules/NOTICE.md`：规则来源、上游提交与 GPL-3.0 许可说明。
 
-- `DtouJingYue-AdGuard-DNS.mobileconfig`：iPhone 可直接安装的加密 DNS（DoH）配置描述文件，
-  把系统 DNS 指向 AdGuard DNS，由 AdGuard DNS 过滤广告/跟踪域名（包含本目录清单里的字节跳动/穿山甲广告域名）。
-- `rules/domains.txt`：纯域名清单，适合 NextDNS Denylist / AdGuard Home 手动导入。
-- `rules/adguard.txt`：AdGuard 语法规则，适合 AdGuard Home / AdGuard Pro / AdGuard DNS 用户规则。
-- `rules/surge-loon-stash.conf`：Surge / Loon / Stash 域名规则。
-- `rules/quantumultx.conf`：Quantumult X `[filter_local]` 规则。
-- `rules/NOTICE.md`：规则来源与 GPL-3.0 许可说明。
+## 最简单：直接安装加密 DNS 描述文件
 
-## 最简单的用法：直接安装 DNS 配置
+1. 把 `DtouJingYue-AdGuard-DNS.mobileconfig` 发到 iPhone。
+2. 点击文件，按提示允许下载描述文件。
+3. 打开 **设置 → 通用 → VPN 与设备管理**，选择刚下载的 Dtou 描述文件。
+4. 点击 **安装**，输入锁屏密码并确认。
+5. 彻底划掉红果短剧、番茄小说等 App 后台，再重新打开。
 
-1. 把 `DtouJingYue-AdGuard-DNS.mobileconfig` 发到 iPhone（隔空投送、文件 App、iCloud、聊天工具或任意 HTTPS 链接均可）。
-2. 在 iPhone 上点开它，系统提示“已下载描述文件”。
-3. 打开 **设置 → 通用 → VPN 与设备管理**（部分系统版本在“设置”顶部会直接出现“已下载描述文件”）。
-4. 选择 **Dtou 静阅 - AdGuard 加密 DNS 过滤 → 安装**，输入锁屏密码并确认安装。
-5. 打开番茄免费小说 / 番茄畅听 / 红果免费短剧 / 红果免费漫剧，彻底划掉后台再重新打开。
+这个描述文件没有 Apple 开发者证书签名，iOS 可能显示“未签名”。个人设备可以选择继续安装。
+卸载方式：**设置 → 通用 → VPN 与设备管理 → 选择该描述文件 → 移除描述文件**。
 
-这个描述文件没有经过 Apple 开发者证书签名，iOS 可能显示“未签名”提示；个人设备本地安装可以继续。
+## 已有代理或 DNS 工具时
 
-卸载/关闭：**设置 → 通用 → VPN 与设备管理 → 选择该描述文件 → 移除描述文件**。
+- **NextDNS / AdGuard Home / RethinkDNS**：导入 `rules/domains.txt`。
+- **AdGuard Pro / AdGuard Home**：导入 `rules/adguard.txt`。
+- **Surge / Loon / Stash**：使用 `rules/surge-loon-stash.conf`。旧版 Loon 如果不支持 `DOMAIN-WILDCARD`，删除文件末尾的通配规则即可。
+- **Quantumult X**：把 `rules/quantumultx.conf` 内容加入 `[filter_local]`。
 
-## 可以拦截什么，不能拦截什么
+## 能做到什么
 
-可以：
+- 拦截独立广告 SDK、穿山甲 / Pangle、巨量引擎、广点通、AdGuard 移动/中文过滤列表中的大量广告与跟踪域名。
+- 对 iPhone 上所有 App 和 Safari 生效，Wi-Fi 与蜂窝网络都可用。
+- 不需要越狱，不需要重新签名 App。
 
-- 拦截广告 SDK / 穿山甲（Pangle）/ 广点通等**独立广告域名**的 DNS 解析；
-- 对系统内所有 App 和 Safari 生效，Wi-Fi 与蜂窝网络都生效；
-- 安装简单，不需要越狱、不需要每台设备重新打包。
+## 做不到什么
 
-不能：
+- 不能去除由红果主业务接口下发、和正片共用主域名的站内广告。
+- 不能可靠移除「红果优选 / 剧同款好物」商品卡，也不能让「上滑继续观看短剧」广告在渲染前消失。
+- 不能拦截 App 内已经缓存的内容、使用固定 IP 或自有 HTTPDNS 的请求。
+- 扩展域名库可能误伤少数小众服务；如登录、图片、播放异常，请先移除描述文件或关闭相关规则。
 
-- 不能像 Android LSPosed 模块那样改 App 内部的广告判定；
-- 番茄/红果自己的服务端广告如果和正文共用 `fqnovel.com`、`zijieapi.com` 等主域名，
-  只靠 DNS 很难只拦广告不伤正文；因此清单**刻意不拦截主站 API 域名**；
-- 信息流里由主 App 自己渲染的广告、服务端下发的广告位可能仍然出现；
-- 广告域名会变化，这是一份基础清单，不保证覆盖全部广告。
+主站域名（例如 `snssdk.com`、`fqnovel.com`、`zijieapi.com` 的主域）不会被整域封禁，否则会影响登录、正文和视频播放。
 
-如果安装后出现无法登录、图片加载失败、播放失败等，请立即在“VPN 与设备管理”中移除描述文件。
-
-## 高级用法：在你已有的 iOS 代理工具里用规则
-
-- **Surge / Loon / Stash**：把 `rules/surge-loon-stash.conf` 的内容放进本地规则；
-  Loon 旧版本如果不支持 `DOMAIN-WILDCARD`，删掉对应通配行即可。
-- **Quantumult X**：把 `rules/quantumultx.conf` 里的规则复制进 `[filter_local]`。
-- **NextDNS**：登录 NextDNS 控制台，把 `rules/domains.txt` 里的域名加入 Denylist。
-- **AdGuard Home / AdGuard Pro**：把 `rules/adguard.txt` 作为自定义过滤规则导入。
-
-注意：Surge/Loon/Stash/Quantumult X 的规则文件需要对应 App 已经安装并启用；
-普通用户直接用上面的 `.mobileconfig` 更省事。
-
-## 重新打包 iOS 过滤包
-
-在项目根目录运行：
+## 重新打包
 
 ```powershell
 .\ios\build-ios.ps1
 ```
 
-会校验 `mobileconfig` XML，并生成：
-
-- `dist/DtouJingYue-iOS-v1.0.0.zip`
-- `dist/DtouJingYue-AdGuard-DNS.mobileconfig`
-- `dist/SHA256SUMS-iOS.txt`
-
-这个打包只依赖 PowerShell，Windows / macOS / Linux 上都能重新生成；真正上架 App Store 的原生 iOS App
-需要 macOS + Xcode + Apple Developer 签名，不在这个 DNS 过滤包范围内。
+产物：`dist/DtouJingYue-iOS-v1.0.5.zip`、`dist/DtouJingYue-AdGuard-DNS.mobileconfig`、`dist/SHA256SUMS-iOS.txt`。

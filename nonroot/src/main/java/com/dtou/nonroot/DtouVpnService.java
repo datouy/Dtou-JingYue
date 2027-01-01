@@ -147,6 +147,12 @@ public final class DtouVpnService extends VpnService {
 
     private void startFiltering() throws Exception {
         stopping = false;
+        // Load domain rules BEFORE native traffic forwarding starts so no early ad request slips through.
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean enhanced = prefs.getBoolean(PREF_ENHANCED, true);
+        AdBlockRules.init(this, enhanced);
+        activeRuleCount = AdBlockRules.getLoadedRuleCount();
+
         PendingIntent configureIntent = PendingIntent.getActivity(this, 0,
                 new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -158,7 +164,7 @@ public final class DtouVpnService extends VpnService {
                 .addDnsServer(MAP_DNS_ADDRESS)
                 .setConfigureIntent(configureIntent);
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
-        if (Build.VERSION.SDK_INT >= 21) builder.allowBypass();
+        builder.allowBypass();
 
         int added = 0;
         for (String pkg : TARGET_PACKAGES) {
@@ -212,10 +218,6 @@ public final class DtouVpnService extends VpnService {
             throw new IOException("TProxyBridge.start failed");
         }
 
-        android.content.SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean enhanced = prefs.getBoolean(PREF_ENHANCED, true);
-        AdBlockRules.init(this, enhanced);
-        activeRuleCount = AdBlockRules.getLoadedRuleCount();
         active = true;
         Log.i(TAG, "deep filter active on " + added + " target packages, rules=" + activeRuleCount
                 + " (enhanced=" + enhanced + "), socksPort=" + socksPort);
@@ -242,7 +244,7 @@ public final class DtouVpnService extends VpnService {
                 + "  port: 53\n"
                 + "  network: 100.64.0.0\n"
                 + "  netmask: 255.192.0.0\n"
-                + "  cache-size: 0\n"
+                + "  cache-size: 8192\n"
                 + "misc:\n"
                 + "  task-stack-size: 86016\n"
                 + "  tcp-buffer-size: 65536\n"

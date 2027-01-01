@@ -33,6 +33,15 @@ public final class HookManager {
         boolean shouldBlock(List<Object> args);
     }
 
+    /**
+     * Zero-allocation boolean filter that reads arguments directly via {@link XposedInterface.Chain#getArg(int)}.
+     * Vector's {@code chain.getArgs()} clones the argument array into a new MutableList + unmodifiable wrapper
+     * on every call; avoiding it saves 3 heap objects and array copy per hooked call.
+     */
+    public interface ChainBooleanFilter {
+        boolean shouldBlock(XposedInterface.Chain chain);
+    }
+
     private static final int AUDIT_MAX_LOGS = 3;
     private static final int AUDIT_EVERY = 200;
 
@@ -121,7 +130,15 @@ public final class HookManager {
     private HookHandle installExecutable(String id, Executable executable,
                                          boolean deoptimize, Body body) {
         try {
-            if (deoptimize) {
+            // Why `deoptimize` on the hooked target itself is intentionally skipped:
+            // 1. LSPlant's Hook() (DoHook) already marks the target ArtMethod NonCompilable,
+            //    backs it up into a NonCompilable interpreter-method and redirects its entry point.
+            // 2. libxposed's deoptimize(executable) maps to lsplant::Deoptimize -> SetEntryPointsToInterpreter,
+            //    which only forces the TARGET's own body into the interpreter (slowing down Gson.fromJson,
+            //    onMeasure, Activity methods by 10-50x). It does NOT deoptimize CALLERS, so it cannot prevent
+            //    callers from inlining a hooked callee anyway.
+            // Skipping it keeps original method bodies JIT-compiled at full speed while hooks still intercept.
+            if (FORCE_DEOPTIMIZE_FOR_DEBUG && deoptimize) {
                 try {
                     module.deoptimize(executable);
                 } catch (Throwable t) {
@@ -193,6 +210,24 @@ public final class HookManager {
             return chain.proceed();
         });
     }
+
+    public HookHandle installChainBooleanFilter(String id, Method method, boolean deoptimize,
+                                                ChainBooleanFilter filter) {
+        if (method == null) {
+            skip(id, "method not found");
+            return null;
+        }
+        if (method.getReturnType() != boolean.class) {
+            skip(id, "not a boolean primitive method");
+            return null;
+        }
+        return install(id, method, deoptimize, false, chain -> {
+            if (filter.shouldBlock(chain)) return false;
+            return chain.proceed();
+        });
+    }
+
+    private static final boolean FORCE_DEOPTIMIZE_FOR_DEBUG = false;
 
     /** 把 target 方法整个变成 no-op（不调用原方法，void 方法）。 */
     public HookHandle installVoidNoop(String id, Method method, boolean deoptimize) {

@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Dtou 静阅</string>
-    <string name="app_subtitle">番茄小说 · 番茄畅听 · 红果短剧 · 红果漫剧 去广告</string>
     <string name="module_description">番茄免费小说 / 番茄畅听 / 红果免费短剧 / 红果免费漫剧 去广告模块：拦截开屏、全屏、阅读器、短剧中插、听书贴片与信息流广告位，保留用户主动激励入口与正常播放；宿主升级后逐条自动降级。</string>
 </resources>

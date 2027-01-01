@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -54,6 +55,14 @@ public final class MainActivity extends Activity {
     private boolean updatingSwitch;
     private int baseDomains;
     private int extendedDomains;
+    private String lastStatusText = "";
+    private String lastDetailText = "";
+    private String lastToggleText = "";
+    private int lastToggleColor = 0;
+    private String lastStatsText = "";
+    private String lastRecentText = "";
+    private String lastSkipStatusText = "";
+    private String lastSkipButtonText = "";
 
     private final Runnable periodicRefresh = new Runnable() {
         @Override
@@ -81,6 +90,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        AdSkipAccessibilityService.isEnabledInSettings(this);
         handler.removeCallbacks(periodicRefresh);
         periodicRefresh.run();
     }
@@ -236,11 +246,12 @@ public final class MainActivity extends Activity {
         LinearLayout privacy = card();
         privacy.addView(text("网络与隐私", 17, COLOR_TEXT, true));
         privacy.addView(sectionBody(
-                "未命中规则的 DNS 查询转发到阿里公共 DNS 223.5.5.5，失败时回退腾讯公共 DNS 119.29.29.29。"
+                "未命中规则的 DNS 查询优先使用当前网络 DNS，失败时依次回退阿里 223.5.5.5 与腾讯 119.29.29.29。"
                         + "过滤不读取 HTTPS 内容，也不上传 DNS 日志；最近拦截只显示在本次应用内存中。"));
         addCard(root, privacy, dp(14));
 
-        TextView footer = text("Dtou 静阅免 Root v1.0.4 · 仅提供免 Root 可达能力", 12, COLOR_SUBTEXT, false);
+        TextView footer = text("Dtou 静阅免 Root v" + currentVersionName()
+                + " · 仅提供免 Root 可达能力", 12, COLOR_SUBTEXT, false);
         footer.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -290,30 +301,32 @@ public final class MainActivity extends Activity {
 
     private void updateUi() {
         boolean running = DtouVpnService.isRunning();
-        boolean enhanced = prefs.getBoolean(DtouVpnService.PREF_ENHANCED, true);
-        int expectedRules = baseDomains + (enhanced ? extendedDomains : 0);
         if (statusView != null) {
             if (running) {
                 int activeRules = DtouVpnService.getActiveRuleCount();
-                statusView.setText("过滤运行中");
+                if (!"过滤运行中".equals(lastStatusText)) { statusView.setText("过滤运行中"); lastStatusText = "过滤运行中"; }
                 statusView.setTextColor(COLOR_OK);
-                detailView.setText("已加载 " + activeRules + " 条广告规则，正片视频白名单保护中。");
-                toggleButton.setText("停止过滤");
-                toggleButton.setBackground(buttonBackground(0xffd34a4a));
+                String detail = "已加载 " + activeRules + " 条广告规则，正片视频白名单保护中。";
+                if (!detail.equals(lastDetailText)) { detailView.setText(detail); lastDetailText = detail; }
+                if (!"停止过滤".equals(lastToggleText)) { toggleButton.setText("停止过滤"); lastToggleText = "停止过滤"; }
+                if (lastToggleColor != 0xffd34a4a) { toggleButton.setBackground(buttonBackground(0xffd34a4a)); lastToggleColor = 0xffd34a4a; }
             } else {
-                statusView.setText("过滤未开启");
+                if (!"过滤未开启".equals(lastStatusText)) { statusView.setText("过滤未开启"); lastStatusText = "过滤未开启"; }
                 statusView.setTextColor(COLOR_IDLE);
-                detailView.setText("点击下方按钮并允许 VPN 授权，开启广告源头拦截。");
-                toggleButton.setText("开启过滤");
-                toggleButton.setBackground(buttonBackground(COLOR_PRIMARY));
+                String detail = "点击下方按钮并允许 VPN 授权，开启广告源头拦截。";
+                if (!detail.equals(lastDetailText)) { detailView.setText(detail); lastDetailText = detail; }
+                if (!"开启过滤".equals(lastToggleText)) { toggleButton.setText("开启过滤"); lastToggleText = "开启过滤"; }
+                if (lastToggleColor != COLOR_PRIMARY) { toggleButton.setBackground(buttonBackground(COLOR_PRIMARY)); lastToggleColor = COLOR_PRIMARY; }
             }
         }
         if (statsView != null) {
-            statsView.setText("已拦截广告连接 " + DtouVpnService.getBlockedQueries()
-                    + " 次 · 放行正常连接 " + DtouVpnService.getAllowedQueries() + " 次");
+            String statsText = "已拦截广告连接 " + DtouVpnService.getBlockedQueries()
+                    + " 次 · 放行正常连接 " + DtouVpnService.getAllowedQueries() + " 次";
+            if (!statsText.equals(lastStatsText)) { statsView.setText(statsText); lastStatsText = statsText; }
             List<String> recent = DtouVpnService.getRecentBlocked();
+            String recentText;
             if (recent.isEmpty()) {
-                recentView.setText("最近拦截：暂无");
+                recentText = "最近拦截：暂无";
             } else {
                 int count = Math.min(4, recent.size());
                 StringBuilder value = new StringBuilder("最近拦截：");
@@ -321,25 +334,34 @@ public final class MainActivity extends Activity {
                     if (i > 0) value.append("、");
                     value.append(recent.get(i));
                 }
-                recentView.setText(value);
+                recentText = value.toString();
             }
+            if (!recentText.equals(lastRecentText)) { recentView.setText(recentText); lastRecentText = recentText; }
         }
         updateSkipUi();
     }
 
     private void updateSkipUi() {
         if (skipStatusView == null || skipButton == null) return;
-        if (AdSkipAccessibilityService.isEnabledInSettings(this)) {
-            skipStatusView.setText("看护运行中 · 上滑 " + AdSkipAccessibilityService.getSkipCount()
+        if (AdSkipAccessibilityService.isEnabledCached()) {
+            String s = "看护运行中 · 上滑 " + AdSkipAccessibilityService.getSkipCount()
                     + " · 关/跳 " + (AdSkipAccessibilityService.getSplashSkipCount()
                             + AdSkipAccessibilityService.getCloseAdCount())
-                    + " · 退回 " + AdSkipAccessibilityService.getBounceBackCount());
+                    + " · 退回 " + AdSkipAccessibilityService.getBounceBackCount();
+            if (!s.equals(lastSkipStatusText)) { skipStatusView.setText(s); lastSkipStatusText = s; }
             skipStatusView.setTextColor(COLOR_OK);
-            skipButton.setText("已开启，打开系统无障碍设置");
+            if (!"已开启，打开系统无障碍设置".equals(lastSkipButtonText)) {
+                skipButton.setText("已开启，打开系统无障碍设置");
+                lastSkipButtonText = "已开启，打开系统无障碍设置";
+            }
         } else {
-            skipStatusView.setText("自动看护未开启（点此开启，效果翻倍）");
+            String s = "自动看护未开启（点此开启，效果翻倍）";
+            if (!s.equals(lastSkipStatusText)) { skipStatusView.setText(s); lastSkipStatusText = s; }
             skipStatusView.setTextColor(COLOR_IDLE);
-            skipButton.setText("开启无障碍看护（去设置）");
+            if (!"开启无障碍看护（去设置）".equals(lastSkipButtonText)) {
+                skipButton.setText("开启无障碍看护（去设置）");
+                lastSkipButtonText = "开启无障碍看护（去设置）";
+            }
         }
     }
 
@@ -416,5 +438,14 @@ public final class MainActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.versionName == null ? "?" : info.versionName;
+        } catch (Throwable ignored) {
+            return "?";
+        }
     }
 }

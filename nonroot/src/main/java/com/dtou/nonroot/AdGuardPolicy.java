@@ -372,4 +372,16 @@ final class AdGuardPolicy {
         if (remain <= 0L) return 80L;
         return Math.min(remain + 120L, 15000L);
     }
+
+    /**
+     * A scheduled countdown action may fire just after the host removed the final "0s" label.
+     * If the tree no longer contains any ad signal, the normal page is already visible; swiping
+     * it would move to a different episode/detail page. Only act when an ad fingerprint remains.
+     */
+    static boolean hasCountdownActionTarget(AdPromptMatcher.Prompt prompt, boolean hasCloseableAd,
+                                             boolean hasStrongOverlay, boolean hasSkip,
+                                             boolean hasClose) {
+        return prompt != AdPromptMatcher.Prompt.NONE || hasCloseableAd
+                || hasStrongOverlay || hasSkip || hasClose;
+    }
 }

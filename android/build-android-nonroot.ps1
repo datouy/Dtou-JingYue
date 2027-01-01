@@ -1,12 +1,16 @@
 # Dtou JingYue Android no-root filter package builder
 # Usage: .\android\build-android-nonroot.ps1
 param(
-    [string]$Version = '1.0.4'
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $androidRoot = $PSScriptRoot
 $root = Split-Path -Parent $androidRoot
+. (Join-Path $root 'scripts\version.ps1')
+$canonicalVersion = Assert-DtouVersionConsistency $root
+Assert-DtouRequestedVersion $Version $canonicalVersion
+$Version = $canonicalVersion
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 

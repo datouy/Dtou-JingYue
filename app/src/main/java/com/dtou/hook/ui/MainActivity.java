@@ -1,5 +1,6 @@
 package com.dtou.hook.ui;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -25,8 +26,7 @@ import android.widget.Toast;
 
 import com.dtou.hook.Settings;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
  * Dtou 静阅模块界面：模块状态、作用域应用安装情况、功能开关、日志排查说明。
  * 全部代码构建视图，不依赖 AndroidX。
  */
+@SuppressLint("SetTextI18n") // Chinese-only, programmatic UI; literals are intentional.
 public final class MainActivity extends Activity {
 
     private static final int COLOR_BG = 0xFFF4F6FB;
@@ -72,6 +73,10 @@ public final class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private volatile boolean rootLaunchRunning;
+    private final Handler lifecycleHandler = new Handler(Looper.getMainLooper());
+    private final Runnable autoOpenManagerTask = () -> {
+        if (!isFinishing() && !isDestroyed()) openLsposed();
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -98,6 +103,12 @@ public final class MainActivity extends Activity {
         maybeAutoOpenManager();
     }
 
+    @Override
+    protected void onDestroy() {
+        lifecycleHandler.removeCallbacks(autoOpenManagerTask);
+        super.onDestroy();
+    }
+
     /** 首次安装或升级后自动尝试打开管理器；之后仍可随时点按钮打开。 */
     private void maybeAutoOpenManager() {
         String tag = "unknown";
@@ -110,7 +121,7 @@ public final class MainActivity extends Activity {
         }
         if (tag.equals(prefs.getString(PREF_AUTO_OPENED_VERSION, ""))) return;
         prefs.edit().putString(PREF_AUTO_OPENED_VERSION, tag).apply();
-        new Handler(Looper.getMainLooper()).postDelayed(this::openLsposed, 500);
+        lifecycleHandler.postDelayed(autoOpenManagerTask, 500);
     }
 
     // ───────────────────────── Header ─────────────────────────
@@ -304,18 +315,28 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, "正在通过 root 打开 LSPosed / Vector 管理器…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             boolean ok = false;
+            Process process = null;
             try {
-                Process p = new ProcessBuilder("su", "-c", buildRootLaunchScript())
+                process = new ProcessBuilder("su", "-c", buildRootLaunchScript())
                         .redirectErrorStream(true).start();
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(p.getInputStream()))) {
-                    while (reader.readLine() != null) {
-                        // 读空输出，避免子进程阻塞。
+                final Process launched = process;
+                // Drain the pipe concurrently. Reading synchronously before waitFor made the
+                // 45-second timeout ineffective when su waited for a prompt or never exited.
+                Thread drain = new Thread(() -> {
+                    try (InputStream output = launched.getInputStream()) {
+                        byte[] buffer = new byte[1024];
+                        while (output.read(buffer) >= 0) {
+                            // Discard command output; the process exit status carries the result.
+                        }
+                    } catch (Throwable ignored) {
                     }
-                }
-                ok = p.waitFor(45, TimeUnit.SECONDS) && p.exitValue() == 0;
-                if (!ok) p.destroyForcibly();
+                }, "dtou-lsposed-output");
+                drain.setDaemon(true);
+                drain.start();
+                ok = process.waitFor(45, TimeUnit.SECONDS) && process.exitValue() == 0;
             } catch (Throwable ignored) {
+            } finally {
+                if (process != null && process.isAlive()) process.destroyForcibly();
             }
             final boolean opened = ok;
             rootLaunchRunning = false;
@@ -437,7 +458,7 @@ public final class MainActivity extends Activity {
 
     private void buildFooter(LinearLayout root) {
         TextView footer = new TextView(this);
-        String version = "1.0.4";
+        String version = "?";
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             version = pi.versionName;

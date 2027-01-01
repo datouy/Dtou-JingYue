@@ -1,5 +1,6 @@
 package com.dtou.hook;
 
+import android.annotation.SuppressLint;
 import android.os.Build;
 
 import org.luckypray.dexkit.DexKitBridge;
@@ -294,6 +295,7 @@ public final class ClassResolver {
         return dexKitBridge;
     }
 
+    @SuppressLint("UnsafeDynamicallyLoadedCode") // Fallback extracts the ABI-matched library bundled in the module APK.
     private synchronized boolean ensureNativeLoaded() {
         if (nativeLibLoaded) return true;
         if (nativeLibLoadAttempted) return false;

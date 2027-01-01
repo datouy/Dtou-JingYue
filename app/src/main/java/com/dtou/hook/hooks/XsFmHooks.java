@@ -116,30 +116,37 @@ public final class XsFmHooks {
     private void installAdConfigGate() {
         Method method = resolver.findMethod(AD_CONFIG_MANAGER, "checkAdAvailable",
                 "String", "String");
-        hooks.installBooleanFilter("xsfm-position-gate", method, true, this::filterXsPosition);
+        hooks.installChainBooleanFilter("xsfm-position-gate", method, true, this::filterXsPosition);
     }
 
-    private boolean filterXsPosition(List<Object> args) {
-        String position = args.size() > 0 && args.get(0) != null
-                ? String.valueOf(args.get(0)) : "";
-        String source = args.size() > 1 && args.get(1) != null
-                ? String.valueOf(args.get(1)) : "";
-        int hit = positionLogCounts.merge("pos:" + position, 1, Integer::sum);
+    private final Map<String, java.util.concurrent.atomic.AtomicInteger> xsPositionCounters =
+            new ConcurrentHashMap<>();
+
+    private boolean filterXsPosition(io.github.libxposed.api.XposedInterface.Chain chain) {
+        Object p0 = chain.getArg(0);
+        String position = p0 instanceof String ? (String) p0 : (p0 != null ? String.valueOf(p0) : "");
         boolean block = AdPositions.XSFM_BLOCKED.contains(position)
                 && !AdPositions.XSFM_PRESERVED.contains(position);
-        if (tracePositions && seenPositions.add(position)) {
-            log.info("xsfm ad position seen: " + position + " source=" + source
-                    + (block ? " (block)" : " (allow)"));
-        }
-        boolean shouldLog = hit <= 3 || hit % 200 == 0;
-        if (block) {
-            if (shouldLog) {
-                log.info("xsfm blocked ad position=" + position + " source=" + source
-                        + " hit=" + hit);
+        if (tracePositions || block) {
+            Object p1 = chain.getArg(1);
+            String source = p1 instanceof String ? (String) p1 : (p1 != null ? String.valueOf(p1) : "");
+            java.util.concurrent.atomic.AtomicInteger counter = xsPositionCounters.get(position);
+            if (counter == null) {
+                counter = new java.util.concurrent.atomic.AtomicInteger(0);
+                java.util.concurrent.atomic.AtomicInteger prev = xsPositionCounters.putIfAbsent(position, counter);
+                if (prev != null) counter = prev;
             }
-            return true;
+            int hit = counter.incrementAndGet();
+            if (tracePositions && seenPositions.add(position)) {
+                log.info("xsfm ad position seen: " + position + " source=" + source
+                        + (block ? " (block)" : " (allow)"));
+            }
+            boolean shouldLog = hit <= 3 || hit % 200 == 0;
+            if (block && shouldLog) {
+                log.info("xsfm blocked ad position=" + position + " source=" + source + " hit=" + hit);
+            }
         }
-        return false;
+        return block;
     }
 
     // ───────────────────── 2. Lynx 广告场景闸门 ─────────────────────
@@ -148,9 +155,8 @@ public final class XsFmHooks {
         Method method = resolver.findMethodIgnoringParams(AD_LYNX_HELPER,
                 "checkIfRitAvailable", "java.lang.String");
         hooks.install("xsfm-lynx-scene-gate", method, true, chain -> {
-            List<Object> args = chain.getArgs();
-            String scene = args.size() > 0 && args.get(0) != null
-                    ? String.valueOf(args.get(0)) : "";
+            Object a0 = chain.getArg(0);
+            String scene = a0 != null ? String.valueOf(a0) : "";
             if (AdPositions.XSFM_LYNX_SCENES.contains(scene)) {
                 log.info("xsfm blocked lynx ad scene: " + scene);
                 return AdPositions.LYNX_RIT_DISABLED;
@@ -314,7 +320,6 @@ public final class XsFmHooks {
                 "com.dragon.read.admodule.patch.filter.kmp.v2.ListenTimeManager"}) {
             Method m = resolver.findMethodIgnoringParams(cn, "f", "long");
             hooks.install("xsfm-listen-time:" + cn, m, true, chain -> {
-                chain.proceed();
                 return FAKE_LEFT_LISTEN_MS;
             });
         }
@@ -329,7 +334,6 @@ public final class XsFmHooks {
                     "getLeftListenTimeWithDefault", "getInterruptLeftListenTime"}) {
                 Method m = resolver.findMethodIgnoringParams(cn, mn, "long");
                 hooks.install("xsfm-listen-getter:" + cn + "#" + mn, m, true, chain -> {
-                    chain.proceed();
                     return FAKE_LEFT_LISTEN_MS;
                 });
             }
@@ -369,8 +373,10 @@ public final class XsFmHooks {
                     m.setAccessible(true);
                     hooks.install("xsfm-wholeday-N:" + cn, m, true, chain -> {
                         Object result = chain.proceed();
-                        List<Object> args = chain.getArgs();
-                        if (args.size() > 1) forceAdFreeInfo(args.get(1));
+                        try {
+                            forceAdFreeInfo(chain.getArg(1));
+                        } catch (IndexOutOfBoundsException ignored) {
+                        }
                         return result;
                     });
                 }
@@ -392,28 +398,54 @@ public final class XsFmHooks {
         }
     }
 
+    private static final Map<Class<?>, Map<String, java.util.Optional<Field>>> FIELD_CACHE =
+            new ConcurrentHashMap<>();
+    private static final java.util.Optional<Field> EMPTY_FIELD = java.util.Optional.empty();
+
     private static void setField(Object obj, String name, Object value) {
         Class<?> c = obj.getClass();
+        Map<String, java.util.Optional<Field>> classMap = FIELD_CACHE.get(c);
+        if (classMap == null) {
+            classMap = new ConcurrentHashMap<>();
+            Map<String, java.util.Optional<Field>> prev = FIELD_CACHE.putIfAbsent(c, classMap);
+            if (prev != null) classMap = prev;
+        }
+        java.util.Optional<Field> opt = classMap.get(name);
+        if (opt == null) {
+            Field f = findFieldRecursive(c, name);
+            opt = f != null ? java.util.Optional.of(f) : EMPTY_FIELD;
+            java.util.Optional<Field> prev = classMap.putIfAbsent(name, opt);
+            if (prev != null) opt = prev;
+        }
+        if (!opt.isPresent()) return;
+        Field cached = opt.get();
+        try {
+            Class<?> t = cached.getType();
+            if (t == boolean.class && value instanceof Boolean) {
+                cached.setBoolean(obj, (Boolean) value);
+            } else if (t == long.class && value instanceof Long) {
+                cached.setLong(obj, (Long) value);
+            } else if (t == int.class && value instanceof Number) {
+                cached.setInt(obj, ((Number) value).intValue());
+            } else {
+                cached.set(obj, value);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Field findFieldRecursive(Class<?> c, String name) {
         while (c != null && c != Object.class) {
             try {
                 Field f = c.getDeclaredField(name);
                 f.setAccessible(true);
-                Class<?> t = f.getType();
-                if (t == boolean.class && value instanceof Boolean) {
-                    f.setBoolean(obj, (Boolean) value);
-                } else if (t == long.class && value instanceof Long) {
-                    f.setLong(obj, (Long) value);
-                } else if (t == int.class && value instanceof Number) {
-                    f.setInt(obj, ((Number) value).intValue());
-                } else {
-                    f.set(obj, value);
-                }
-                return;
+                return f;
             } catch (NoSuchFieldException e) {
                 c = c.getSuperclass();
             } catch (Throwable t) {
-                return;
+                return null;
             }
         }
+        return null;
     }
 }

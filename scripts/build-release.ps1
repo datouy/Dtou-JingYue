@@ -1,10 +1,14 @@
 # Build all Android/iPhone artifacts and assemble one Chinese-friendly release bundle.
 param(
-    [string]$Version = '1.0.4'
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'version.ps1')
+$canonicalVersion = Assert-DtouVersionConsistency $root
+Assert-DtouRequestedVersion $Version $canonicalVersion
+$Version = $canonicalVersion
 
 & (Join-Path $root 'scripts\build.ps1')
 & (Join-Path $root 'scripts\build-nonroot.ps1') -Version $Version
@@ -53,7 +57,9 @@ try {
     $allSums.Add("$((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $bundle)")
     foreach ($artifact in $artifacts) {
         $src = Join-Path $dist $artifact.Src
-        $allSums.Add("$((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant())  $($artifact.Dst)")
+        # The top-level manifest must name files that actually exist next to it. The manifest
+        # inside the ZIP deliberately uses the renamed names in that bundle.
+        $allSums.Add("$((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLowerInvariant())  $($artifact.Src)")
     }
     $allSums | Set-Content -LiteralPath (Join-Path $dist 'SHA256SUMS-All.txt') -Encoding ASCII
 } finally {

@@ -1,5 +1,6 @@
 package com.dtou.hook.hooks;
 
+import android.annotation.SuppressLint;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -12,6 +13,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -93,7 +95,7 @@ public final class HongguoViewHooks {
         }
         hooks.install("hongguo-main-feed-ad-hide", method, true, chain -> {
             Object thisObj = chain.getThisObject();
-            Object arg0 = chain.getArgs().isEmpty() ? null : chain.getArgs().get(0);
+            Object arg0 = chain.getArg(0);
             if (thisObj instanceof View && arg0 instanceof View) {
                 View rv = (View) thisObj;
                 View child = (View) arg0;
@@ -104,9 +106,11 @@ public final class HongguoViewHooks {
                     if (lp != null && lp.height != 0) lp.height = 0;
                     if (child.getVisibility() != View.GONE) child.setVisibility(View.GONE);
                     ensureMeasureZeroHook(child.getClass());
-                    log.info("blocked main feed ad item: RecyclerView(id=" + feedIdCache.firstName
-                            + ") child holds anchor id=" + feedIdCache.secondName
-                            + ", class=" + child.getClass().getName());
+                    if (loggedAdClasses.add(child.getClass().getName())) {
+                        log.info("blocked main feed ad item: RecyclerView(id=" + feedIdCache.firstName
+                                + ") child holds anchor id=" + feedIdCache.secondName
+                                + ", class=" + child.getClass().getName());
+                    }
                 }
             }
             // 必须放行：adapter / attach 监听器分发不能断。
@@ -138,21 +142,24 @@ public final class HongguoViewHooks {
                     chain -> {
                         Object result = chain.proceed();
                         Object thisObj = chain.getThisObject();
-                        if (thisObj instanceof View) {
+                        if (thisObj instanceof View && feedIdCache.value != null) {
                             View v = (View) thisObj;
-                            ViewParent p = v.getParent();
-                            View parent = p instanceof View ? (View) p : null;
-                            int[] ids = resolveIds(v, feedIdCache);
-                            if (ids != null && parent != null && parent.getId() == ids[0]
-                                    && hasSelfOrDescendantWithId(v, ids[1], 6)
-                                    && v.getMeasuredHeight() != 0) {
+                            int measuredH = v.getMeasuredHeight();
+                            if (measuredH != 0) {
+                                ViewParent p = v.getParent();
+                                if (p instanceof View && ((View) p).getId() == feedIdCache.value[0]) {
+                                    View parent = (View) p;
+                                    if (hasSelfOrDescendantWithId(v, feedIdCache.value[1], 6)) {
                                 int oldHeight = v.getMeasuredHeight();
                                 setMeasuredDimensionReflectively(v, v.getMeasuredWidth(), 0);
-                                int n = hookedMeasureClasses.merge(cls.getName(), 1,
-                                        Integer::sum);
-                                if (n <= 5 || n % 200 == 0) {
+                                Integer prev = hookedMeasureClasses.get(cls.getName());
+                                int n = (prev != null ? prev : 0) + 1;
+                                hookedMeasureClasses.put(cls.getName(), n);
+                                if (n <= 5) {
                                     log.info("measure-zero hit[" + n + "]: " + cls.getName()
                                             + " height " + oldHeight + "->0");
+                                }
+                                    }
                                 }
                             }
                         }
@@ -163,6 +170,7 @@ public final class HongguoViewHooks {
     }
 
     private volatile Method setMeasuredDimensionMethod;
+    private final Set<String> loggedAdClasses = ConcurrentHashMap.newKeySet();
 
     private void setMeasuredDimensionReflectively(View view, int w, int h) {
         try {
@@ -191,9 +199,10 @@ public final class HongguoViewHooks {
             int[] ids = view == null ? null : resolveIds(view, tabIdCache);
             if (view != null && ids != null
                     && (view.getId() == ids[0] || view.getId() == ids[1])) {
-                log.info("blocked bottom tab: "
-                        + (view.getId() == ids[0] ? "welfare(" + tabIdCache.firstName + ")"
-                        : "mall(" + tabIdCache.secondName + ")"));
+                String tag = view.getId() == ids[0] ? "welfare" : "mall";
+                if (loggedAdClasses.add("tab:" + tag)) {
+                    log.info("blocked bottom tab: " + tag + "(" + tabIdCache.firstName + ")");
+                }
                 // b2 返回 void：不 proceed 即该 tab 永远不进底栏。
                 return null;
             }
@@ -340,6 +349,7 @@ public final class HongguoViewHooks {
         }
     }
 
+    @SuppressLint("DiscouragedApi") // Host resource IDs are renamed between releases; names are the stable contract.
     private int[] resolveIds(View view, IdPairCache cache) {
         int[] cached = cache.value;
         if (cached != null) return cached;

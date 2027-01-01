@@ -1,10 +1,14 @@
 # Build the standalone no-root Android local DNS filter APK.
 param(
-    [string]$Version = '1.0.4'
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'version.ps1')
+$canonicalVersion = Assert-DtouVersionConsistency $root
+Assert-DtouRequestedVersion $Version $canonicalVersion
+$Version = $canonicalVersion
 
 $localProps = Join-Path $root 'keystore.properties'
 $keystorePath = $env:DTOU_KEYSTORE_PATH
@@ -16,8 +20,13 @@ if (-not $keystorePath -and (Test-Path -LiteralPath $localProps)) {
 if (-not $keystorePath) {
     throw '未配置签名密钥：请创建 keystore.properties 或设置 DTOU_KEYSTORE_PATH。'
 }
-if (-not (Test-Path -LiteralPath $keystorePath)) {
-    throw "签名密钥文件不存在：$keystorePath"
+$resolvedKeystore = if ([System.IO.Path]::IsPathRooted($keystorePath)) {
+    $keystorePath
+} else {
+    Join-Path $root $keystorePath
+}
+if (-not (Test-Path -LiteralPath $resolvedKeystore)) {
+    throw "签名密钥文件不存在：$resolvedKeystore"
 }
 
 if (-not $env:JAVA_HOME -and (Test-Path 'F:\environment\Java\jdk-17')) {

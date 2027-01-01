@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,6 +68,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     private final AtomicBoolean splashWorkerQueued = new AtomicBoolean(false);
     private final AtomicBoolean contentWorkerQueued = new AtomicBoolean(false);
     private final AtomicBoolean adContainerWorkerQueued = new AtomicBoolean(false);
+    private final AtomicBoolean contentScanScheduled = new AtomicBoolean(false);
 
     private void enqueueSplashGuardWorker(long delayMs) {
         handler.postDelayed(() -> {
@@ -136,19 +138,33 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         try {
             String setting = android.provider.Settings.Secure.getString(
                     context.getContentResolver(), android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            systemSwitchEnabled = false;
             if (setting == null) return enabled;
             String target = context.getPackageName() + "/" + AdSkipAccessibilityService.class.getName();
             String shortTarget = context.getPackageName() + "/." + AdSkipAccessibilityService.class.getSimpleName();
-            for (String item : setting.split(":")) {
+            // Avoid allocating String[] via split() on the main thread.
+            int start = 0;
+            int len = setting.length();
+            while (start <= len) {
+                int colon = setting.indexOf(':', start);
+                int end = colon >= 0 ? colon : len;
+                String item = setting.substring(start, end);
                 if (target.equalsIgnoreCase(item) || shortTarget.equalsIgnoreCase(item)) {
                     systemSwitchEnabled = true;
                     return true;
                 }
+                if (colon < 0) break;
+                start = colon + 1;
             }
             return enabled;
         } catch (Throwable t) {
             return enabled;
         }
+    }
+
+    /** Returns cached enabled state without IPC; safe to call on the UI refresh timer. */
+    public static boolean isEnabledCached() {
+        return enabled || systemSwitchEnabled;
     }
 
     public static int getSkipCount() {
@@ -187,12 +203,14 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         disableInternal();
+        workerExecutor.shutdownNow();
         super.onDestroy();
     }
 
     private void disableInternal() {
         enabled = false;
         handler.removeCallbacksAndMessages(null);
+        contentScanScheduled.set(false);
         shortActionInFlight = false;
         swipePending = false;
         returnPending = false;
@@ -202,6 +220,10 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         splashNotReadySince = 0L;
         splashPauseStartedAt = 0L;
         splashPausedTotalMs = 0L;
+        countdownEndAtElapsed = 0L;
+        shortRetryCount = 0;
+        lastSuccessfulSwipeAt = 0L;
+        lastAdActionAt = 0L;
         adContainerBackPending = false;
         rewardActivityActive = false;
         lastForegroundPkg = "";
@@ -436,6 +458,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             // 只要系统弹窗面板还开着（active 窗口仍是 SystemUI / permissioncontroller），恢复函数返回 null，继续暂停。
             WindowRecovery recovered = recoverDramaRootFromWindows();
             if (recovered != null) {
+                recycleQuietly(probeRoot);
                 probeRoot = recovered.root;
                 rootPkg = recovered.pkg;
                 rootCls = recovered.cls;
@@ -511,6 +534,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
         long epochBeforeScan = windowStateEpoch.get();
         ScanResult sr = scanPrompts(probeRoot);
+        try {
         long afterScanMs = SystemClock.uptimeMillis();
 
         // 扫描结束后复核：若扫描期间窗口状态发生过切换（例如从开屏切到了主页或搜索页），
@@ -605,19 +629,29 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             default:
                 return AdGuardPolicy.nextSplashCheckDelayMs(elapsed);
         }
+        } finally {
+            sr.release();
+        }
     }
 
     private boolean tryClickSkipOnly(ScanResult sr, String reason) {
         AccessibilityNodeInfo node = sr.skipNode;
-        if (node == null) return false;
-        String txt = str(node.getText()) + str(node.getContentDescription());
-        if (performNodeClick(node)) {
-            splashSkipCount.incrementAndGet();
-            lastSuccessfulSwipeAt = SystemClock.uptimeMillis();
-            Log.i(TAG, "clicked skip (" + reason + "): " + txt);
-            return true;
+        if (node == null) {
+            sr.release();
+            return false;
         }
-        return false;
+        try {
+            String txt = str(node.getText()) + str(node.getContentDescription());
+            if (performNodeClick(node)) {
+                splashSkipCount.incrementAndGet();
+                lastSuccessfulSwipeAt = SystemClock.uptimeMillis();
+                Log.i(TAG, "clicked skip (" + reason + "): " + txt);
+                return true;
+            }
+            return false;
+        } finally {
+            sr.release();
+        }
     }
 
     // ════════════════════════ 广告容器页拦截（复核类名后 BACK） ════════════════════════
@@ -683,15 +717,22 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     private final Runnable contentScanTask = new Runnable() {
         @Override
         public void run() {
+            contentScanScheduled.set(false);
             dispatchContentScan(this);
         }
     };
+
+    private void scheduleContentScanAt(long deadlineUptimeMs) {
+        if (!contentScanScheduled.compareAndSet(false, true)) return;
+        long delayMs = Math.max(50L, deadlineUptimeMs - SystemClock.uptimeMillis());
+        handler.postDelayed(contentScanTask, delayMs);
+    }
 
     private void dispatchContentScan(Runnable self) {
         if (!enabled) return;
         long now = SystemClock.uptimeMillis();
         if (now < nextContentScanAt) {
-            handler.postDelayed(self, nextContentScanAt - now);
+            scheduleContentScanAt(nextContentScanAt);
             return;
         }
         if (contentWorkerQueued.getAndSet(true)) return;
@@ -705,28 +746,21 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     }
 
     private void scheduleCoalescedContentScan(long now) {
-        if (now < nextContentScanAt) {
-            if (!handler.hasCallbacks(contentScanTask)) {
-                handler.postDelayed(contentScanTask, Math.max(50L, nextContentScanAt - now));
-            }
-            return;
-        }
-        if (!handler.hasCallbacks(contentScanTask)) {
-            handler.postDelayed(contentScanTask, 60L);
-        }
+        scheduleContentScanAt(now < nextContentScanAt ? nextContentScanAt : now + 60L);
     }
 
     private void runContentScan() {
         if (!enabled) return;
         long now = SystemClock.uptimeMillis();
         if (now < nextContentScanAt) {
-            handler.postDelayed(contentScanTask, nextContentScanAt - now);
+            scheduleContentScanAt(nextContentScanAt);
             return;
         }
         if (!enabled || splashTracking) return;
         if (!isForegroundDrama()) return;
 
         ScanResult sr = scanPrompts();
+        try {
         if (!enabled) return;
         boolean activeSignal = sr.prompt != AdPromptMatcher.Prompt.NONE
                 || sr.hasCloseableAd || sr.hasStrongAdOverlay;
@@ -794,6 +828,9 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
                 handler.postDelayed(shortVerifyTask, SHORT_VERIFY_DELAY_MS + 200L);
             }
         }
+        } finally {
+            sr.release();
+        }
     }
 
     private void runShortFirst() {
@@ -801,12 +838,16 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         if (!enabled || !isForegroundDrama() || splashTracking || rewardActivityActive) return;
         if (SystemClock.uptimeMillis() - lastSuccessfulSwipeAt < SWIPE_COOLDOWN_AFTER_SUCCESS_MS) return;
         ScanResult sr = scanPrompts();
+        try {
         if (sr.prompt != AdPromptMatcher.Prompt.SHORT || sr.hasExplicitRewardFlow) return;
         Log.i(TAG, "short ad prompt detected -> swipe now");
         shortActionInFlight = true;
         shortRetryCount = 0;
         performSwipe("short");
         handler.postDelayed(shortVerifyTask, SHORT_VERIFY_DELAY_MS);
+        } finally {
+            sr.release();
+        }
     }
 
     private void runShortVerify() {
@@ -816,6 +857,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             return;
         }
         ScanResult sr = scanPrompts();
+        try {
         if (sr.prompt == AdPromptMatcher.Prompt.NONE && !sr.hasStrongAdOverlay && !sr.hasCloseableAd) {
             shortActionInFlight = false;
             lastSuccessfulSwipeAt = SystemClock.uptimeMillis();
@@ -843,6 +885,9 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             lastSuccessfulSwipeAt = SystemClock.uptimeMillis() + 60000L - SWIPE_COOLDOWN_AFTER_SUCCESS_MS;
             Log.i(TAG, "ad cannot be swiped after retries, cool down 60s");
         }
+        } finally {
+            sr.release();
+        }
     }
 
     private final Runnable countdownActionTask = this::runCountdownAction;
@@ -865,6 +910,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     private void runCountdownAction() {
         if (!enabled || splashTracking || rewardActivityActive || !isForegroundDrama()) return;
         ScanResult sr = scanPrompts();
+        try {
         long now = SystemClock.uptimeMillis();
         if (sr.prompt == AdPromptMatcher.Prompt.COUNTDOWN && sr.countdownSeconds > 0) {
             if (countdownEndAtElapsed <= now) {
@@ -875,10 +921,20 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             return;
         }
         runCountdownFinishedNow(sr, now);
+        } finally {
+            sr.release();
+        }
     }
 
     private void runCountdownFinishedNow(ScanResult sr, long now) {
         countdownEndAtElapsed = 0L;
+        try {
+        if (!AdGuardPolicy.hasCountdownActionTarget(sr.prompt, sr.hasCloseableAd,
+                sr.hasStrongAdOverlay, sr.skipNode != null, sr.closeNode != null)) {
+            // The countdown label vanished because the ad itself disappeared. The scan may already
+            // be looking at the legitimate next page; an unconditional swipe there is harmful.
+            return;
+        }
         if (sr.hasCloseableAd && tryClickAdCloseOrSkip(sr, "countdown-end")) {
             lastAdActionAt = now;
             return;
@@ -893,6 +949,9 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         shortActionInFlight = true;
         shortRetryCount = 0;
         handler.postDelayed(shortVerifyTask, SHORT_VERIFY_DELAY_MS);
+        } finally {
+            sr.release();
+        }
     }
 
     private void cancelCountdownTask() {
@@ -936,143 +995,93 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         boolean hasMainHomeTabs;
         boolean hasCloseableAd;
         boolean hasStrongAdOverlay;
+        private boolean released;
+
+        void release() {
+            if (released) return;
+            released = true;
+            AccessibilityNodeInfo s = skipNode;
+            AccessibilityNodeInfo c = closeNode;
+            skipNode = null;
+            closeNode = null;
+            recycleQuietly(s);
+            if (c != s) recycleQuietly(c);
+        }
     }
 
     private ScanResult scanPrompts() {
         return scanPrompts(getRootInActiveWindow());
     }
 
-    /** 扫描给定的红果根节点（调用方把根节点所有权交给本方法，扫描结束统一 recycle）。 */
+    /** 扫描给定的红果根节点（所有权交给本方法），由纯 Java 内核完成零泄漏遍历与单遍文本识别。 */
     private ScanResult scanPrompts(AccessibilityNodeInfo root) {
+        if (root == null) return new ScanResult();
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        PromptTreeScanner.Result r = PromptTreeScanner.scan(
+                new AndroidNodeAdapter(root), dm.widthPixels, dm.heightPixels,
+                SystemClock.uptimeMillis(), 35L, 900);
         ScanResult out = new ScanResult();
-        if (root == null) return out;
-        try {
-            DisplayMetrics dm = getResources().getDisplayMetrics();
-            int screenW = dm.widthPixels;
-            int screenH = dm.heightPixels;
-
-            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-            queue.add(root);
-            int visited = 0;
-            boolean shortFound = false;
-            int maxCountdown = -1;
-            int homeTabHits = 0;
-            long deadline = SystemClock.uptimeMillis() + 35L;
-
-            while (!queue.isEmpty() && visited < 900) {
-                if ((visited & 63) == 0 && SystemClock.uptimeMillis() > deadline) break;
-                AccessibilityNodeInfo node = queue.removeFirst();
-                if (node == null) continue;
-                visited++;
-                try {
-                    if (node.isVisibleToUser()) {
-                        CharSequence t = node.getText();
-                        CharSequence d = node.getContentDescription();
-                        if (t != null || d != null) {
-                            String ts = t != null ? t.toString().trim() : "";
-                            String ds = d != null ? d.toString().trim() : "";
-                            if (!ts.isEmpty() || !ds.isEmpty()) {
-                                AdPromptMatcher.MatchResult mr = matchAny(t, d);
-                                if (mr.prompt == AdPromptMatcher.Prompt.COUNTDOWN) {
-                                    maxCountdown = Math.max(maxCountdown, mr.countdownSeconds);
-                                } else if (mr.prompt == AdPromptMatcher.Prompt.SHORT) {
-                                    shortFound = true;
-                                }
-
-                                if (AdPromptMatcher.isExplicitRewardFlowText(ts)
-                                        || AdPromptMatcher.isExplicitRewardFlowText(ds)) {
-                                    out.hasExplicitRewardFlow = true;
-                                }
-
-                                // 主界面底部 Tab（首页/剧场/我的）：确认处于主界面，防 BACK 误退
-                                if (!out.hasMainHomeTabs
-                                        && (ts.equals("首页") || ds.equals("首页")
-                                        || ts.equals("剧场") || ds.equals("剧场")
-                                        || ts.equals("我的") || ds.equals("我的"))) {
-                                    Rect hr = new Rect();
-                                    node.getBoundsInScreen(hr);
-                                    if (hr.top > screenH * 0.80f) {
-                                        homeTabHits++;
-                                    }
-                                }
-
-                                if (ts.equals("广告") || ds.equals("广告")
-                                        || ts.equals("广告·") || ds.equals("广告标识")) {
-                                    Rect r = new Rect();
-                                    node.getBoundsInScreen(r);
-                                    if (r.top < screenH * 0.75f) out.hasAdBadge = true;
-                                }
-
-                                if (AdPromptMatcher.isAdCtaText(ts) || AdPromptMatcher.isAdCtaText(ds)) {
-                                    Rect r = new Rect();
-                                    node.getBoundsInScreen(r);
-                                    if (r.top > screenH * 0.18f) out.hasAdCta = true;
-                                }
-
-                                if (out.skipNode == null
-                                        && (AdPromptMatcher.isSkipLabel(ts) || AdPromptMatcher.isSkipLabel(ds))) {
-                                    Rect r = new Rect();
-                                    node.getBoundsInScreen(r);
-                                    // 跳过按钮须在屏幕上半部，避免误点剧情里的同名按钮
-                                    if (r.top < screenH * 0.45f) out.skipNode = node;
-                                }
-
-                                if (out.closeNode == null) {
-                                    boolean explicitCloseText = ts.equals("关闭") || ts.equals("关闭广告") || ts.equals("关闭贴片")
-                                            || ds.equals("关闭") || ds.equals("关闭广告") || ds.equals("点击关闭")
-                                            || ts.equals("关闭广告推荐");
-                                    boolean xDesc = ds.equals("关闭") || ds.equals("关闭广告") || ds.equalsIgnoreCase("close");
-                                    if (explicitCloseText || xDesc) {
-                                        Rect r = new Rect();
-                                        node.getBoundsInScreen(r);
-                                        if ((explicitCloseText && r.top < screenH * 0.65f)
-                                                || (xDesc && (r.right >= screenW * 0.70 || r.left <= screenW * 0.12)
-                                                && r.top < screenH * 0.35f && r.width() < screenW * 0.2f)) {
-                                            out.closeNode = node;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    int cc = node.getChildCount();
-                    for (int i = 0; i < cc; i++) {
-                        AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) queue.addLast(child);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (maxCountdown >= 0) {
-                out.prompt = AdPromptMatcher.Prompt.COUNTDOWN;
-                out.countdownSeconds = maxCountdown;
-            } else if (shortFound) {
-                out.prompt = AdPromptMatcher.Prompt.SHORT;
-            }
-
-            out.hasMainHomeTabs = homeTabHits >= 2;
-            out.hasCloseableAd = out.closeNode != null
-                    && (out.hasAdBadge || out.hasAdCta || out.prompt == AdPromptMatcher.Prompt.COUNTDOWN);
-            out.hasStrongAdOverlay = out.hasAdBadge && out.hasAdCta;
-            return out;
-        } finally {
-            recycleQuietly(root);
-        }
+        out.prompt = r.prompt;
+        out.countdownSeconds = r.countdownSeconds;
+        out.skipNode = r.skipNode instanceof AndroidNodeAdapter
+                ? ((AndroidNodeAdapter) r.skipNode).node : null;
+        out.closeNode = r.closeNode instanceof AndroidNodeAdapter
+                ? ((AndroidNodeAdapter) r.closeNode).node : null;
+        out.hasAdBadge = r.hasAdBadge;
+        out.hasAdCta = r.hasAdCta;
+        out.hasExplicitRewardFlow = r.hasExplicitRewardFlow;
+        out.hasMainHomeTabs = r.hasMainHomeTabs;
+        out.hasCloseableAd = r.hasCloseableAd;
+        out.hasStrongAdOverlay = r.hasStrongAdOverlay;
+        return out;
     }
 
+    /** Wraps AccessibilityNodeInfo for PromptTreeScanner; recycles underlying Binder node on recycle(). */
+    private static final class AndroidNodeAdapter implements PromptTreeScanner.Node {
+        private static final ThreadLocal<Rect> SHARED_RECT = new ThreadLocal<Rect>() {
+            @Override protected Rect initialValue() { return new Rect(); }
+        };
+        final AccessibilityNodeInfo node;
+        AndroidNodeAdapter(AccessibilityNodeInfo n) { this.node = n; }
+        @Override public boolean isVisibleToUser() { return node.isVisibleToUser(); }
+        @Override public CharSequence getText() { return node.getText(); }
+        @Override public CharSequence getContentDescription() { return node.getContentDescription(); }
+        @Override public void getBoundsInScreen(int[] out) {
+            Rect r = SHARED_RECT.get();
+            r.setEmpty();
+            node.getBoundsInScreen(r);
+            out[0] = r.top; out[1] = r.left; out[2] = r.right; out[3] = r.bottom;
+        }
+        @Override public int getChildCount() { return node.getChildCount(); }
+        @Override public PromptTreeScanner.Node getChild(int index) {
+            AccessibilityNodeInfo c = node.getChild(index);
+            return c != null ? new AndroidNodeAdapter(c) : null;
+        }
+        @Override public void recycle() {
+            recycleQuietly(node);
+        }
+    }
     private boolean tryClickAdCloseOrSkip(ScanResult sr, String reason) {
         AccessibilityNodeInfo node = sr.closeNode != null ? sr.closeNode : sr.skipNode;
-        if (node == null) return false;
-        if (!sr.hasCloseableAd && node == sr.closeNode) return false;
-        boolean ok = performNodeClick(node);
-        if (ok) {
-            closeAdCount.incrementAndGet();
-            lastSuccessfulSwipeAt = SystemClock.uptimeMillis();
-            Log.i(TAG, "auto clicked ad close/skip (" + reason + ")");
+        if (node == null) {
+            sr.release();
+            return false;
         }
-        return ok;
+        if (!sr.hasCloseableAd && node == sr.closeNode) {
+            sr.release();
+            return false;
+        }
+        try {
+            boolean ok = performNodeClick(node);
+            if (ok) {
+                closeAdCount.incrementAndGet();
+                lastSuccessfulSwipeAt = SystemClock.uptimeMillis();
+                Log.i(TAG, "auto clicked ad close/skip (" + reason + ")");
+            }
+            return ok;
+        } finally {
+            sr.release();
+        }
     }
 
     private static String str(CharSequence cs) {
@@ -1087,16 +1096,24 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
     private boolean performNodeClick(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo cur = node;
+        boolean ownsCur = false;
         for (int depth = 0; depth < 4 && cur != null; depth++) {
             if (cur.isClickable() && cur.isEnabled()) {
-                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                boolean ok = cur.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                if (ownsCur) recycleQuietly(cur);
+                return ok;
             }
+            AccessibilityNodeInfo parent = null;
             try {
-                cur = cur.getParent();
+                parent = cur.getParent();
             } catch (Throwable t) {
                 break;
             }
+            if (ownsCur) recycleQuietly(cur);
+            cur = parent;
+            ownsCur = true;
         }
+        if (ownsCur) recycleQuietly(cur);
         Rect r = new Rect();
         node.getBoundsInScreen(r);
         if (r.width() > 0 && r.height() > 0) {
@@ -1323,7 +1340,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isLikelyAdRedirectTarget(String pkg) {
-        String p = pkg.toLowerCase();
+        String p = pkg.toLowerCase(Locale.ROOT);
         return p.contains("browser") || p.contains("chrome") || p.contains("ucbrowser")
                 || p.contains("quark") || p.contains("sogou")
                 || p.contains("market") || p.endsWith(".store") || p.contains("appstore")

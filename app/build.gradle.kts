@@ -29,8 +29,8 @@ android {
         applicationId = "com.dtou.hook"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         // DexKit 的 libdexkit.so 只在宿主进程内使用；宿主只打 arm64-v8a，其它 ABI 用不上。
         ndk {
@@ -83,7 +83,10 @@ android {
     }
 
     lint {
-        abortOnError = false
+        abortOnError = true
+        warningsAsErrors = true
+        // The injected module intentionally targets only the four arm64-only host applications.
+        disable += "ChromeOsAbiSupport"
     }
 }
 

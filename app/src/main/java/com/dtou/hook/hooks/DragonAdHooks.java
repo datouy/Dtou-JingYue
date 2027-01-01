@@ -180,7 +180,7 @@ public final class DragonAdHooks {
 
     private void installPositionFilter() {
         Method nsAdCheck = resolver.findMethod(NS_AD, "checkAdAvailable", "String", "String");
-        hooks.installBooleanFilter("position-filter:NsAdImpl", nsAdCheck, true,
+        hooks.installChainBooleanFilter("position-filter:NsAdImpl", nsAdCheck, true,
                 this::filterDragonPosition);
 
         List<Class<?>> impls = resolver.findClassImplementingInterface(
@@ -194,7 +194,7 @@ public final class DragonAdHooks {
             if (NS_AD.equals(cls.getName())) continue;
             Method m = findMethodOnClass(cls, "checkAdAvailable", "String", "String");
             if (m != null) {
-                hooks.installBooleanFilter("position-filter:" + cls.getName(), m, true,
+                hooks.installChainBooleanFilter("position-filter:" + cls.getName(), m, true,
                         this::filterDragonPosition);
             }
         }
@@ -227,13 +227,24 @@ public final class DragonAdHooks {
     /**
      * @return true 表示拦截本次广告位查询（返回 false）；false 表示放行（激励 / 金币位）。
      */
-    private boolean filterDragonPosition(List<Object> args) {
-        String position = args.size() > 0 && args.get(0) != null
-                ? String.valueOf(args.get(0)) : "";
-        String source = args.size() > 1 && args.get(1) != null
-                ? String.valueOf(args.get(1)) : "";
+    private final Map<String, java.util.concurrent.atomic.AtomicInteger> positionCounters =
+            new ConcurrentHashMap<>();
+
+    private boolean filterDragonPosition(io.github.libxposed.api.XposedInterface.Chain chain) {
+        Object p0 = chain.getArg(0);
+        Object p1 = chain.getArg(1);
+        String position = p0 instanceof String ? (String) p0 : (p0 != null ? String.valueOf(p0) : "");
+        String source = p1 instanceof String ? (String) p1 : (p1 != null ? String.valueOf(p1) : "");
         boolean reward = AdPositions.DRAGON_PRESERVED.contains(position);
-        int hit = positionLogCounts.merge("pos:" + position, 1, Integer::sum);
+        // Only pay counter/logging bookkeeping for sampled positions or when tracePositions is on.
+        // Preserve log cadence: first POSITION_LOG_FIRST hits + every POSITION_LOG_EVERY hits.
+        java.util.concurrent.atomic.AtomicInteger counter = positionCounters.get(position);
+        if (counter == null) {
+            counter = new java.util.concurrent.atomic.AtomicInteger(0);
+            java.util.concurrent.atomic.AtomicInteger prev = positionCounters.putIfAbsent(position, counter);
+            if (prev != null) counter = prev;
+        }
+        int hit = counter.incrementAndGet();
         if (tracePositions && seenPositions.add(position)) {
             log.info("ad position seen: " + position + " source=" + source
                     + (reward ? " (user-initiated, allow)" : " (passive, block)"));

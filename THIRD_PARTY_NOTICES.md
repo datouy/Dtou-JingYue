@@ -105,13 +105,14 @@ SOFTWARE.
 - Maven：`org.luckypray:dexkit:2.0.4`，作为独立依赖打包（`libdexkit.so` 原样随 APK 分发）。
 - 本项目未修改 DexKit；若再分发修改版 DexKit，请遵循 LGPL-3.0。
 
-## AdGuard Filters（GPL-3.0，仅 iOS 规则数据）
+## AdGuard Filters / AdGuardSDNSFilter（GPL-3.0，规则数据）
 
 - 仓库：https://github.com/AdguardTeam/AdGuardFilters
-- 使用内容：`ios/rules/` 中的字节跳动 / 穿山甲（Pangle）与广点通广告域名，筛选自
-  AdGuard Mobile Ads filter 与 AdGuard DNS filter。
+- 仓库：https://github.com/AdguardTeam/AdGuardSDNSFilter
+- 使用内容：`ios/rules/`、`android/` 和 Android 免 root APK 的扩展域名规则，筛选自
+  AdGuard Mobile Ads、AdGuard Chinese filter 与 AdGuard DNS Filter。
 - 许可证：GNU General Public License v3.0，https://github.com/AdguardTeam/AdGuardFilters/blob/master/LICENSE
-- 说明：仅作为 iOS 域名过滤规则数据使用；相关规则文件沿用 GPL-3.0，Android 模块代码不受影响。
+- 说明：仅作为域名过滤规则数据使用；相关规则文件与内置规则数据库沿用 GPL-3.0，过滤程序代码不受影响。
 
 
 ## heiher/hev-socks5-tunnel（MIT）及其内嵌子模块

@@ -240,4 +240,16 @@ public class AdGuardPolicyTest {
                             0L, 0, false, false, false, false, false, false));
         }
     }
+
+    @Test
+    public void countdownCompletionDoesNotSwipeAnAlreadyRestoredNormalPage() {
+        assertFalse(AdGuardPolicy.hasCountdownActionTarget(
+                AdPromptMatcher.Prompt.NONE, false, false, false, false));
+        assertTrue(AdGuardPolicy.hasCountdownActionTarget(
+                AdPromptMatcher.Prompt.COUNTDOWN, false, false, false, false));
+        assertTrue(AdGuardPolicy.hasCountdownActionTarget(
+                AdPromptMatcher.Prompt.NONE, false, true, false, false));
+        assertTrue(AdGuardPolicy.hasCountdownActionTarget(
+                AdPromptMatcher.Prompt.NONE, true, false, false, false));
+    }
 }
