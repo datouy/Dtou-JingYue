@@ -72,6 +72,7 @@ public final class DirectDnsResolver {
                 }
                 InetAddress[] result = v4.isEmpty() ? all : v4.toArray(new InetAddress[0]);
                 if (result.length > 0) {
+                    if (cache.size() >= 512) pruneExpiredCache();
                     cache.put(key, new CacheEntry(result));
                     return result;
                 }
@@ -100,6 +101,7 @@ public final class DirectDnsResolver {
                     (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return null;
             Network best = null;
+            int bestScore = -1;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities nc = cm.getNetworkCapabilities(n);
                 if (nc == null) continue;
@@ -107,12 +109,20 @@ public final class DirectDnsResolver {
                 if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
                 LinkProperties lp = cm.getLinkProperties(n);
                 if (lp != null && !lp.getDnsServers().isEmpty()) {
-                    best = n;
-                    if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                            || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-                        cachedPhysicalNetwork = n;
-                        cachedNetworkCheckedAt = now;
-                        return n;
+                    // A captive/unvalidated Wi-Fi network can be listed before a working
+                    // cellular network. Prefer Android's validated connectivity, then wired /
+                    // Wi-Fi links, so DNS does not get pinned to a dead portal for 30 seconds.
+                    int score = nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ? 4 : 0;
+                    if (nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                        score += 3;
+                    } else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        score += 2;
+                    } else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        score += 1;
+                    }
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = n;
                     }
                 }
             }
@@ -121,6 +131,13 @@ public final class DirectDnsResolver {
             return best;
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private void pruneExpiredCache() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, CacheEntry> entry : cache.entrySet()) {
+            if (entry.getValue().expireAt <= now) cache.remove(entry.getKey(), entry.getValue());
         }
     }
 }

@@ -231,6 +231,23 @@ public final class DomainFilter {
         return result | meta;
     }
 
+    /** Returns metadata stored for the full range only (not its parent suffixes). */
+    public int findExactMeta(CharSequence cs, int start, int end) {
+        if (start >= end) return 0;
+        long h = 0;
+        long w = 1;
+        for (int i = end - 1; i >= start; i--) {
+            char c = cs.charAt(i);
+            if (c >= 128) {
+                return findExactLower(
+                        cs.subSequence(start, end).toString().toLowerCase(Locale.ROOT));
+            }
+            h += (c >= 'A' && c <= 'Z' ? (c + 32) : c) * w;
+            w *= B31;
+        }
+        return lookupHashed(cs, start, end, h != 0 ? h : 1L);
+    }
+
     public int findMetaOrSuffixChain(CharSequence cs, int start, int end) {
         if (start >= end) return 0;
         long h = 0;

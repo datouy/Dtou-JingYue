@@ -236,9 +236,8 @@ public final class HookManager {
 
     private void auditHit(String id) {
         if (!auditHits) return;
-        Integer prev = hitCounts.get(id);
-        int n = (prev == null ? 0 : prev) + 1;
-        hitCounts.put(id, n);
+        // Hooked methods can run concurrently. A get/put pair loses counts under load.
+        int n = hitCounts.merge(id, 1, Integer::sum);
         if (n <= AUDIT_MAX_LOGS || n % AUDIT_EVERY == 0) {
             log.info("hook hit[" + n + "]: " + id);
         }

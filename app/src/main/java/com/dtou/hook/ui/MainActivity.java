@@ -86,6 +86,14 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(COLOR_BG);
         scroll.setFillViewport(true);
+        // targetSdk 35 enforces edge-to-edge on Android 15. Apply system-bar insets so
+        // the title and last cards never sit underneath the status/navigation bars.
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        scroll.requestApplyInsets();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -341,6 +349,7 @@ public final class MainActivity extends Activity {
             final boolean opened = ok;
             rootLaunchRunning = false;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 if (!opened) {
                     Toast.makeText(MainActivity.this,
                             "未能自动打开：请下拉通知栏点 LSPosed / Vector 通知，或授予本应用 root 后重试",

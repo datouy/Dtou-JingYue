@@ -13,6 +13,8 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -119,7 +121,7 @@ public final class LocalSocks5Server {
             ThreadPoolExecutor tpe = new ThreadPoolExecutor(
                     16, 256, 30L, TimeUnit.SECONDS,
                     new LinkedBlockingQueue<>(1024), factory,
-                    new ThreadPoolExecutor.CallerRunsPolicy());
+                    new ThreadPoolExecutor.AbortPolicy());
             tpe.allowCoreThreadTimeOut(true);
             pool = tpe;
 
@@ -130,7 +132,7 @@ public final class LocalSocks5Server {
             };
             // UDP sessions block in receive loops, so they need their own executor.
             udpPool = new ThreadPoolExecutor(0, 128, 60L, TimeUnit.SECONDS,
-                    new SynchronousQueue<>(), udpFactory, new ThreadPoolExecutor.CallerRunsPolicy());
+                    new SynchronousQueue<>(), udpFactory, new ThreadPoolExecutor.AbortPolicy());
             acceptThread = new Thread(this::acceptLoop, "dtou-socks-accept");
             acceptThread.setDaemon(true);
             acceptThread.start();
@@ -237,7 +239,8 @@ public final class LocalSocks5Server {
     }
 
     private void handleConnection(Socket client) {
-        boolean ownsClientSocket = false;
+        Socket upstream = null;
+        boolean handedOff = false;
         try {
             Socket inSocket = client;
             InputStream cin = client.getInputStream();
@@ -262,13 +265,14 @@ public final class LocalSocks5Server {
                 if (up != null) {
                     try {
                         up.execute(() -> handleUdpAssociateClean(udpTcpClient, udpOut, udpIn));
+                        handedOff = true;
                     } catch (Throwable rejected) {
                         closeQuietly(udpTcpClient);
                     }
                 } else {
                     closeQuietly(udpTcpClient);
                 }
-                return; // 这里不能触发 try-with-resources 关闭 inSocket！
+                return; // handedOff=true 时 finally 不会关闭已移交的 TCP 控制连接
             }
             if (req.cmd == 5) {
                 writeReply(cout, 7);
@@ -278,8 +282,6 @@ public final class LocalSocks5Server {
                 writeReply(cout, 7);
                 return;
             }
-
-            ownsClientSocket = true;
 
             // 1. 域名黑名单：零延迟秒拒
             if (req.isDomain() && AdBlockRules.isBlockedDomain(req.destHost)) {
@@ -294,7 +296,7 @@ public final class LocalSocks5Server {
                 writeReply(cout, 4);
                 return;
             }
-            Socket upstream = connectProtected(addrs, req.destPort, UPSTREAM_CONNECT_TIMEOUT_MS);
+            upstream = connectProtected(addrs, req.destPort, UPSTREAM_CONNECT_TIMEOUT_MS);
             if (upstream == null) {
                 writeReply(cout, 5);
                 return;
@@ -309,6 +311,11 @@ public final class LocalSocks5Server {
             relayBidirectionalWithSniWatch(inSocket, upstream);
 
         } catch (Throwable ignored) {
+        } finally {
+            if (!handedOff) {
+                closeQuietly(upstream);
+                closeQuietly(client);
+            }
         }
     }
 
@@ -354,11 +361,38 @@ public final class LocalSocks5Server {
         }
     }
 
+    private static final class UdpDestination {
+        final String host;
+        final int port;
+        final byte[] addressHeader;
+        final int payloadOffset;
+
+        UdpDestination(String host, int port, byte[] addressHeader, int payloadOffset) {
+            this.host = host;
+            this.port = port;
+            this.addressHeader = addressHeader;
+            this.payloadOffset = payloadOffset;
+        }
+    }
+
+    private static final class UdpReplyRoute {
+        final byte[] addressHeader;
+        final InetSocketAddress client;
+
+        UdpReplyRoute(byte[] addressHeader, InetSocketAddress client) {
+            this.addressHeader = addressHeader;
+            this.client = client;
+        }
+    }
+
     /**
-     * 处理 UDP 转发（同时兼容 SOCKS5 标准 cmd=3 UDP ASSOCIATE 与 hev 私有的 cmd=5 UDP-in-TCP）。
-     * 在 cmd=5 (UDP_IN_TCP) 模式下，所有 UDP 帧通过同一条 TCP 流收发，格式为：
-     *   [datlen(2, 大端, 不含前缀长度), hdrlen(1, = addr部分长度+3), ATYP+ADDR+PORT, PAYLOAD]
-     * hev 回包期望完全相同的前缀格式，因此回包直接复用原帧的 addr 字段，hev 会精准投递给发起查询的客户端 UDP socket。
+     * 处理 SOCKS5 标准 cmd=3 UDP ASSOCIATE。所有 UDP 帧都沿用标准报文格式：
+     *   [RSV(2), FRAG(1), ATYP+ADDR+PORT, PAYLOAD]
+     * 回包复用请求中的地址字段，hev 会据此投递给发起查询的客户端 UDP socket。
+     *
+     * DNS 查询会改写事务 ID 后交给受信任解析器，以便拦截广告域并防止并发串包；
+     * 其他 UDP 流量必须双向透传，否则 QUIC/视频/语音流量会永久等待，播放器也未必
+     * 能及时回退到 TCP。
      */
     private void handleUdpAssociateClean(Socket tcpClient, OutputStream cout, InputStream cin) {
         DatagramSocket netSock = null;
@@ -368,10 +402,22 @@ public final class LocalSocks5Server {
             // socket even when a SOCKS client keeps the association open indefinitely.
             tcpClient.setSoTimeout(1000);
             netSock = new DatagramSocket();
-            protector.protect(netSock);
+            if (!protector.protect(netSock)) {
+                throw new IOException("protect failed for UDP upstream socket");
+            }
+            try {
+                netSock.setReceiveBufferSize(1024 * 1024);
+                netSock.setSendBufferSize(1024 * 1024);
+            } catch (SocketException ignored) {
+                // Buffer sizing is an optimization; the OS default is still functional.
+            }
             netSock.setSoTimeout(100);
 
             hevSock = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+            try {
+                hevSock.setReceiveBufferSize(1024 * 1024);
+            } catch (SocketException ignored) {
+            }
             hevSock.setSoTimeout(1000);
             int localPort = hevSock.getLocalPort();
 
@@ -395,6 +441,18 @@ public final class LocalSocks5Server {
             // clear only the exact query it completed while the tunnel thread keeps adding work.
             final AtomicReferenceArray<PendingQuery> idRing = new AtomicReferenceArray<>(2048);
             final AtomicInteger pendingQueries = new AtomicInteger();
+            // One lwIP UDP flow normally talks to one destination. Keep a small, bounded
+            // access-order map so replies from non-DNS peers can be routed back without
+            // retaining stale endpoints for the lifetime of a long-lived association.
+            final Map<InetSocketAddress, UdpReplyRoute> replyRoutes =
+                    Collections.synchronizedMap(new LinkedHashMap<InetSocketAddress, UdpReplyRoute>(
+                            32, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<InetSocketAddress, UdpReplyRoute> eldest) {
+                            return size() > 256;
+                        }
+                    });
 
             Thread fromNet = new Thread(() -> {
                 byte[] rbuf = new byte[65535];
@@ -402,25 +460,40 @@ public final class LocalSocks5Server {
                     try {
                         DatagramPacket dp = new DatagramPacket(rbuf, rbuf.length);
                         ns.receive(dp);
-                        if (dp.getLength() < 12) continue;
-                        if (!isConfiguredDnsServer(dp.getAddress(), upstreams)) continue;
-                        int newId = ((dp.getData()[0] & 0xff) << 8) | (dp.getData()[1] & 0xff);
-                        int slot = newId & (idRing.length() - 1);
-                        PendingQuery pq = idRing.get(slot);
-                        if (pq == null) continue;
-                        // Clear only if slot still belongs to this ID generation (guard against collision)
-                        if (pq.newId != newId) continue;
-                        if (!idRing.compareAndSet(slot, pq, null)) continue;
-                        pendingQueries.decrementAndGet();
                         byte[] dns = Arrays.copyOf(dp.getData(), dp.getLength());
-                        dns[0] = (byte) ((pq.origId >> 8) & 0xff);
-                        dns[1] = (byte) (pq.origId & 0xff);
-                        byte[] out = new byte[3 + pq.addrHdr.length + dns.length];
+                        byte[] addressHeader = null;
+                        InetSocketAddress client = null;
+
+                        if (dns.length >= 12 && isConfiguredDnsServer(
+                                dp.getAddress(), dp.getPort(), upstreams)) {
+                            int newId = ((dns[0] & 0xff) << 8) | (dns[1] & 0xff);
+                            int slot = newId & (idRing.length() - 1);
+                            PendingQuery pq = idRing.get(slot);
+                            // Clear only if the slot still belongs to this exact ID generation.
+                            if (pq != null && pq.newId == newId
+                                    && idRing.compareAndSet(slot, pq, null)) {
+                                pendingQueries.decrementAndGet();
+                                dns[0] = (byte) ((pq.origId >> 8) & 0xff);
+                                dns[1] = (byte) (pq.origId & 0xff);
+                                addressHeader = pq.addrHdr;
+                                client = pq.hevAddr;
+                            }
+                        }
+
+                        if (addressHeader == null) {
+                            UdpReplyRoute route = replyRoutes.get(
+                                    new InetSocketAddress(dp.getAddress(), dp.getPort()));
+                            if (route == null) continue;
+                            addressHeader = route.addressHeader;
+                            client = route.client;
+                        }
+
+                        byte[] out = new byte[3 + addressHeader.length + dns.length];
                         out[0] = 0; out[1] = 0; out[2] = 0;
-                        System.arraycopy(pq.addrHdr, 0, out, 3, pq.addrHdr.length);
-                        System.arraycopy(dns, 0, out, 3 + pq.addrHdr.length, dns.length);
+                        System.arraycopy(addressHeader, 0, out, 3, addressHeader.length);
+                        System.arraycopy(dns, 0, out, 3 + addressHeader.length, dns.length);
                         synchronized (hs) {
-                            hs.send(new DatagramPacket(out, out.length, pq.hevAddr));
+                            hs.send(new DatagramPacket(out, out.length, client));
                         }
                     } catch (java.net.SocketTimeoutException ignored) {
                         if (pendingQueries.get() > 0) {
@@ -460,23 +533,35 @@ public final class LocalSocks5Server {
                     DatagramPacket dp = new DatagramPacket(buf, buf.length);
                     hs.receive(dp);
                     int len = dp.getLength();
-                    if (len < 10) continue;
-                    int off = parseUdpHeaderOffset(buf, len);
-                    if (off < 0 || off > len) continue;
-                    int destPort = ((buf[off - 2] & 0xff) << 8) | (buf[off - 1] & 0xff);
-                    byte[] addrHdr = Arrays.copyOfRange(buf, 3, off);
-                    byte[] payload = Arrays.copyOfRange(buf, off, len);
-
-                    if (destPort != 53) continue; // Drop QUIC and non-DNS UDP
+                    UdpDestination destination = parseUdpDestination(buf, len);
+                    if (destination == null) continue;
+                    byte[] payload = Arrays.copyOfRange(buf, destination.payloadOffset, len);
 
                     InetSocketAddress hevSrc = new InetSocketAddress(dp.getAddress(), dp.getPort());
+                    if (destination.port != 53) {
+                        if (destination.host.indexOf('.') >= 0
+                                && !isIpv4Literal(destination.host)
+                                && AdBlockRules.isBlockedNormalizedHost(destination.host)) {
+                            recordBlock("UDP广告域", destination.host);
+                            continue;
+                        }
+                        InetSocketAddress target = resolveUdpTarget(destination);
+                        if (target == null) continue;
+                        replyRoutes.put(target, new UdpReplyRoute(destination.addressHeader, hevSrc));
+                        synchronized (ns) {
+                            ns.send(new DatagramPacket(payload, payload.length, target));
+                        }
+                        continue;
+                    }
+
                     DnsPacket.Query parsed = DnsPacket.parseQuery(payload, 0, payload.length);
                     if (parsed != null && AdBlockRules.isBlockedDomain(parsed.name)) {
                         byte[] nx = DnsPacket.blockedResponse(payload, 0, payload.length, parsed);
                         recordBlock("DNS拦截", parsed.name);
-                        byte[] out = new byte[3 + addrHdr.length + nx.length];
-                        System.arraycopy(addrHdr, 0, out, 3, addrHdr.length);
-                        System.arraycopy(nx, 0, out, 3 + addrHdr.length, nx.length);
+                        byte[] out = new byte[3 + destination.addressHeader.length + nx.length];
+                        System.arraycopy(destination.addressHeader, 0, out, 3,
+                                destination.addressHeader.length);
+                        System.arraycopy(nx, 0, out, 3 + destination.addressHeader.length, nx.length);
                         synchronized (hs) {
                             hs.send(new DatagramPacket(out, out.length, hevSrc));
                         }
@@ -489,7 +574,8 @@ public final class LocalSocks5Server {
                     payload[0] = (byte) ((newId >> 8) & 0xff);
                     payload[1] = (byte) (newId & 0xff);
                     long nowMs = monotonicMs();
-                    PendingQuery pending = new PendingQuery(origId, newId, addrHdr, hevSrc,
+                    PendingQuery pending = new PendingQuery(origId, newId,
+                            destination.addressHeader, hevSrc,
                             payload, 1, nowMs + DNS_RETRY_AFTER_MS);
                     PendingQuery replaced = idRing.getAndSet(newId & (idRing.length() - 1), pending);
                     if (replaced == null) pendingQueries.incrementAndGet();
@@ -520,7 +606,11 @@ public final class LocalSocks5Server {
             PendingQuery pending = idRing.get(slot);
             if (pending == null || nowMs < pending.retryAtMs) continue;
             if (pending.nextUpstream >= upstreams.length) {
-                pending.retryAtMs = Long.MAX_VALUE;
+                // All configured resolvers have timed out. Remove the dead slot so the
+                // receive loop can sleep instead of rescanning 2,048 entries forever.
+                if (idRing.compareAndSet(slot, pending, null)) {
+                    pendingQueries.decrementAndGet();
+                }
                 continue;
             }
             InetSocketAddress upstream = upstreams[pending.nextUpstream++];
@@ -534,10 +624,11 @@ public final class LocalSocks5Server {
         }
     }
 
-    private static boolean isConfiguredDnsServer(InetAddress address, InetSocketAddress[] servers) {
+    private static boolean isConfiguredDnsServer(InetAddress address, int port,
+                                                 InetSocketAddress[] servers) {
         if (address == null) return false;
         for (InetSocketAddress server : servers) {
-            if (address.equals(server.getAddress())) return true;
+            if (server.getPort() == port && address.equals(server.getAddress())) return true;
         }
         return false;
     }
@@ -546,18 +637,64 @@ public final class LocalSocks5Server {
         return System.nanoTime() / 1_000_000L;
     }
 
-    private static int parseUdpHeaderOffset(byte[] buf, int len) {
-        if (len < 4 || buf[2] != 0) return -1;
+    private InetSocketAddress resolveUdpTarget(UdpDestination destination) {
+        try {
+            if (isIpv4Literal(destination.host) || destination.host.indexOf(':') >= 0) {
+                return new InetSocketAddress(InetAddress.getByName(destination.host),
+                        destination.port);
+            }
+            InetAddress[] addresses = resolveProtected(destination.host);
+            if (addresses == null) return null;
+            for (InetAddress address : addresses) {
+                if (address != null) return new InetSocketAddress(address, destination.port);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static UdpDestination parseUdpDestination(byte[] buf, int len) {
+        if (len < 4 || buf[0] != 0 || buf[1] != 0 || buf[2] != 0) return null;
         int atyp = buf[3] & 0xff;
         int p = 4;
-        if (atyp == 1) p += 4;
-        else if (atyp == 3) {
-            if (5 > len) return -1;
-            p += 1 + (buf[4] & 0xff);
-        } else if (atyp == 4) p += 16;
-        else return -1;
+        String host;
+        if (atyp == 1) {
+            if (p + 4 > len) return null;
+            try {
+                host = InetAddress.getByAddress(Arrays.copyOfRange(buf, p, p + 4))
+                        .getHostAddress();
+            } catch (IOException invalid) {
+                return null;
+            }
+            p += 4;
+        } else if (atyp == 3) {
+            if (p >= len) return null;
+            int nameLength = buf[p++] & 0xff;
+            if (nameLength <= 0 || p + nameLength > len) return null;
+            for (int i = p; i < p + nameLength; i++) {
+                int c = buf[i] & 0xff;
+                if (c <= 0x20 || c >= 0x7f) return null;
+            }
+            host = normalizeHostFast(new String(buf, p, nameLength,
+                    StandardCharsets.US_ASCII));
+            p += nameLength;
+        } else if (atyp == 4) {
+            if (p + 16 > len) return null;
+            try {
+                host = InetAddress.getByAddress(Arrays.copyOfRange(buf, p, p + 16))
+                        .getHostAddress();
+            } catch (IOException invalid) {
+                return null;
+            }
+            p += 16;
+        } else {
+            return null;
+        }
+        if (p + 2 > len) return null;
+        int port = ((buf[p] & 0xff) << 8) | (buf[p + 1] & 0xff);
         p += 2;
-        return p <= len ? p : -1;
+        if (port <= 0) return null;
+        return new UdpDestination(host, port, Arrays.copyOfRange(buf, 3, p), p);
     }
 
     // ======================== 工具方法 ========================
@@ -599,6 +736,7 @@ public final class LocalSocks5Server {
         // Uplink: client -> upstream. First 4KB inspected BEFORE any byte reaches upstream,
         // so ad connections do not even receive a TCP ClientHello / HTTP request from us.
         Thread reverse = new Thread(() -> {
+            boolean closeBoth = false;
             try {
                 InputStream in = client.getInputStream();
                 OutputStream out = upstream.getOutputStream();
@@ -637,6 +775,7 @@ public final class LocalSocks5Server {
                         String sni = TlsSniExtractor.extractSni(sniffBuf, 0, sniffed);
                         if (sni != null && AdBlockRules.isBlockedNormalizedHost(sni)) {
                             recordBlock("SNI广告域", sni);
+                            closeBoth = true;
                             return; // finally closes both sockets without sending a single byte
                         }
                     } else {
@@ -644,6 +783,7 @@ public final class LocalSocks5Server {
                         String httpPath = TlsSniExtractor.extractHttpPath(sniffBuf, 0, sniffed);
                         if (httpHost != null && AdBlockRules.isBlockedHttpPath(httpHost, httpPath)) {
                             recordBlock("HTTP广告域", httpHost);
+                            closeBoth = true;
                             return;
                         }
                     }
@@ -655,10 +795,23 @@ public final class LocalSocks5Server {
                     out.flush();
                 }
                 pump(in, out);
+                out.flush();
             } catch (Throwable ignored) {
+                closeBoth = true;
             } finally {
-                closeQuietly(client);
-                closeQuietly(upstream);
+                if (closeBoth) {
+                    closeQuietly(client);
+                    closeQuietly(upstream);
+                } else {
+                    // Client EOF can be a half-close. Propagate only our write-side FIN so
+                    // the server can still finish sending its response on the downlink.
+                    try {
+                        upstream.shutdownOutput();
+                    } catch (IOException ignored) {
+                        closeQuietly(client);
+                        closeQuietly(upstream);
+                    }
+                }
             }
         }, "dtou-relay-up");
         reverse.setDaemon(true);
@@ -736,7 +889,7 @@ public final class LocalSocks5Server {
 
     private Socket connectProtected(InetAddress[] addrs, int port, int timeoutMs) {
         for (InetAddress addr : addrs) {
-            if (addr.getHostAddress().startsWith("100.")) continue;
+            if (isMapDnsSyntheticAddress(addr)) continue;
             Socket s = new Socket();
             try {
                 s.setTcpNoDelay(true);
@@ -752,6 +905,14 @@ public final class LocalSocks5Server {
             }
         }
         return null;
+    }
+
+    /** MapDNS uses 100.64.0.0/10 only; public addresses elsewhere in 100.0.0.0/8 stay valid. */
+    static boolean isMapDnsSyntheticAddress(InetAddress address) {
+        if (address == null) return false;
+        byte[] raw = address.getAddress();
+        return raw.length == 4 && (raw[0] & 0xff) == 100
+                && (raw[1] & 0xc0) == 64;
     }
 
     private static void writeReply(OutputStream out, int rep) throws IOException {

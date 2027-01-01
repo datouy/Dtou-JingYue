@@ -29,8 +29,8 @@ android {
         applicationId = "com.dtou.hook"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 7
+        versionName = "1.0.6"
 
         // DexKit 的 libdexkit.so 只在宿主进程内使用；宿主只打 arm64-v8a，其它 ABI 用不上。
         ndk {

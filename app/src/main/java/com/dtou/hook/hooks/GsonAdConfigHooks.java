@@ -5,7 +5,6 @@ import com.dtou.hook.HookManager;
 import com.dtou.hook.ModuleLog;
 import com.dtou.hook.Settings;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
@@ -27,8 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * 性能优化：
  * - 目标类型判定在 chain.proceed() 之前完成，非广告配置（99% 的 Gson 调用）直接走编译后的原方法。
- * - 每个配置类的字段列表、构造器、boolean 开关字段在首次见到时预编译成数组缓存，
- *   后续关闭开关只遍历缓存的 Field[]，不再每次 getFields() / 拼接字符串 key / 查找构造器。
+ * - 每个配置类的字段列表与 boolean 开关字段在首次见到时预编译成数组缓存，
+ *   后续关闭开关只遍历缓存的 Field[]，不再每次 getFields() / 拼接字符串 key。
  * - 读取参数使用 chain.getArg(1)，避免 Vector 框架 getArgs() 的数组拷贝。
  */
 public final class GsonAdConfigHooks {
@@ -113,11 +112,9 @@ public final class GsonAdConfigHooks {
 
     private static final class CachedField {
         final Field field;
-        final Constructor<?> ctor; // null if field is not an object type or no-arg ctor missing
 
-        CachedField(Field f, Constructor<?> c) {
+        CachedField(Field f) {
             this.field = f;
-            this.ctor = c;
         }
     }
 
@@ -219,30 +216,30 @@ public final class GsonAdConfigHooks {
     int disableAdConfig(Object model) {
         int n = 0;
 
-        Object adSdk = getOrCreate(model, "adSdkConfig");
+        Object adSdk = getExisting(model, "adSdkConfig");
         if (adSdk != null) {
-            Object common = getOrCreate(adSdk, "commonAdConfig");
+            Object common = getExisting(adSdk, "commonAdConfig");
             if (common != null) {
-                n += setFalse(getOrCreate(common, "shortSeriesAdConfig"), "shortVideoAdEnable");
-                n += setFalse(getOrCreate(common, "shortSeriesLandscapeInsertAdConfig"),
+                n += setFalse(getExisting(common, "shortSeriesAdConfig"), "shortVideoAdEnable");
+                n += setFalse(getExisting(common, "shortSeriesLandscapeInsertAdConfig"),
                         "landscapeInsertAdEnable");
             }
-            n += setFalse(getOrCreate(adSdk, "seriesAdConfig"), "enableMultiSeriesFlowAd");
+            n += setFalse(getExisting(adSdk, "seriesAdConfig"), "enableMultiSeriesFlowAd");
         }
 
-        Object shortSeries = getOrCreate(model, "shortSeriesAdConfig");
+        Object shortSeries = getExisting(model, "shortSeriesAdConfig");
         n += setFalse(shortSeries, "shortVideoAdEnable");
-        n += setFalse(getOrCreate(shortSeries, "shortSeriesLandscapeInsertAdConfig"),
+        n += setFalse(getExisting(shortSeries, "shortSeriesLandscapeInsertAdConfig"),
                 "landscapeInsertAdEnable");
 
-        n += setFalse(getOrCreate(model, "shortSeriesLandscapeInsertAdConfig"),
+        n += setFalse(getExisting(model, "shortSeriesLandscapeInsertAdConfig"),
                 "landscapeInsertAdEnable");
 
         n += setFalse(model, "shortVideoAdEnable");
         n += setFalse(model, "landscapeInsertAdEnable");
         n += setFalse(model, "enableMultiSeriesFlowAd");
 
-        n += setFalse(getOrCreate(model, "shortVideoBackPatchAdConfig"), "enableBackPatchAd");
+        n += setFalse(getExisting(model, "shortVideoBackPatchAdConfig"), "enableBackPatchAd");
 
         // Sweep using precompiled per-class Field[] plans (depth 3, budget 256 — identical to original).
         n += sweep(model, 3, new int[]{256});
@@ -330,13 +327,7 @@ public final class GsonAdConfigHooks {
         try {
             Field f = c.getField(name);
             f.setAccessible(true);
-            Constructor<?> ctor = null;
-            try {
-                ctor = f.getType().getDeclaredConstructor();
-                ctor.setAccessible(true);
-            } catch (Throwable ignored) {
-            }
-            cf = new CachedField(f, ctor);
+            cf = new CachedField(f);
         } catch (Throwable t) {
             cf = null;
         }
@@ -346,17 +337,15 @@ public final class GsonAdConfigHooks {
         return cf;
     }
 
-    private Object getOrCreate(Object parent, String name) {
+    private Object getExisting(Object parent, String name) {
         if (parent == null) return null;
         CachedField cf = namedField(parent.getClass(), name);
         if (cf == null) return null;
         try {
-            Object value = cf.field.get(parent);
-            if (value == null && cf.ctor != null) {
-                value = cf.ctor.newInstance();
-                cf.field.set(parent, value);
-            }
-            return value;
+            // Never synthesize a missing nested config. A null field already disables that
+            // subsystem; creating a default object can expose constructor defaults (often true)
+            // and make the host treat an absent ad configuration as present.
+            return cf.field.get(parent);
         } catch (Throwable t) {
             return null;
         }

@@ -67,7 +67,12 @@ public final class DtouVpnService extends VpnService {
     private volatile LocalSocks5Server socksServer;
 
     public static boolean isRunning() {
-        return active;
+        if (!active) return false;
+        try {
+            return TProxyBridge.isRunning();
+        } catch (Throwable unsupportedOrUnloaded) {
+            return false;
+        }
     }
 
     public static int getActiveRuleCount() {
@@ -115,7 +120,8 @@ public final class DtouVpnService extends VpnService {
         }
 
         startForeground(NOTIFICATION_ID, buildNotification("正在启动广告深度过滤…"));
-        if (active) return START_STICKY;
+        if (active && isRunning()) return START_STICKY;
+        if (active) stopFiltering();
         startInternalWithGuard();
         return START_STICKY;
     }
@@ -163,7 +169,10 @@ public final class DtouVpnService extends VpnService {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer(MAP_DNS_ADDRESS)
                 .setConfigureIntent(configureIntent);
-        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
+        if (Build.VERSION.SDK_INT >= 29) {
+            Boolean physicalMetered = isPhysicalNetworkMetered();
+            if (physicalMetered != null) builder.setMetered(physicalMetered);
+        }
         builder.allowBypass();
 
         int added = 0;
@@ -267,16 +276,23 @@ public final class DtouVpnService extends VpnService {
             if (cm == null) return null;
             java.util.List<String> dns = new ArrayList<>();
             android.net.Network[] networks = cm.getAllNetworks();
-            for (android.net.Network n : networks) {
-                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-                if (nc == null || nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue;
-                if (!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
-                android.net.LinkProperties lp = cm.getLinkProperties(n);
-                if (lp != null) {
-                    for (java.net.InetAddress addr : lp.getDnsServers()) {
-                        if (addr instanceof java.net.Inet4Address) {
-                            String s = addr.getHostAddress();
-                            if (s != null && !dns.contains(s)) dns.add(s);
+            // Prefer validated networks before captive/unvalidated Wi-Fi entries.
+            for (int pass = 0; pass < 2; pass++) {
+                boolean wantValidated = pass == 0;
+                for (android.net.Network n : networks) {
+                    android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                    if (nc == null || nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue;
+                    if (!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                    boolean validated = nc.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    if (validated != wantValidated) continue;
+                    android.net.LinkProperties lp = cm.getLinkProperties(n);
+                    if (lp != null) {
+                        for (java.net.InetAddress addr : lp.getDnsServers()) {
+                            if (addr instanceof java.net.Inet4Address) {
+                                String s = addr.getHostAddress();
+                                if (s != null && !dns.contains(s)) dns.add(s);
+                            }
                         }
                     }
                 }
@@ -287,6 +303,36 @@ public final class DtouVpnService extends VpnService {
             Log.w(TAG, "findPhysicalDnsServers failed: " + t);
             return null;
         }
+    }
+
+    /** Reports the transport's real metered state instead of mislabeling cellular as Wi-Fi-like. */
+    private Boolean isPhysicalNetworkMetered() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(
+                            android.content.Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            android.net.Network[] networks = cm.getAllNetworks();
+            for (int pass = 0; pass < 2; pass++) {
+                boolean wantValidated = pass == 0;
+                for (android.net.Network network : networks) {
+                    android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                    if (caps == null
+                            || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                            || !caps.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        continue;
+                    }
+                    boolean validated = caps.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    if (validated != wantValidated) continue;
+                    return !caps.hasCapability(
+                            android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private synchronized void stopFiltering() {

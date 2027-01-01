@@ -211,16 +211,21 @@ public final class HongguoViewHooks {
     }
 
     private volatile Method getViewMethod;
+    private volatile Class<?> getViewOwner;
 
     private View getViewReflectively(Object tab) {
         try {
             Method m = getViewMethod;
-            if (m == null) {
+            if (m == null || tab == null || getViewOwner == null || !getViewOwner.isInstance(tab)) {
                 for (Method candidate : tab.getClass().getMethods()) {
                     if (candidate.getName().equals("getView")
                             && candidate.getParameterCount() == 0) {
+                        // Obfuscated tab classes are commonly package-private; a public method
+                        // on a non-public declaring class still needs setAccessible(true).
+                        candidate.setAccessible(true);
                         m = candidate;
                         getViewMethod = m;
+                        getViewOwner = tab.getClass();
                         break;
                     }
                 }

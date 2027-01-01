@@ -18,11 +18,15 @@ import org.luckypray.dexkit.result.MethodData;
 import org.luckypray.dexkit.result.MethodDataList;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -332,14 +336,31 @@ public final class ClassResolver {
                 return false;
             }
             ZipEntry entry = zf.getEntry("lib/" + abi + "/libdexkit.so");
-            File outFile = new File(outDir, "libdexkit-" + abi + ".so");
             if (entry == null) return false;
-            if (outFile.length() != entry.getSize()) {
+            // Name the cache by ZIP CRC. A module upgrade can change the native library
+            // without changing its byte length; a length-only cache then loads stale code.
+            File outFile = new File(outDir, "libdexkit-" + abi + "-"
+                    + Long.toHexString(entry.getCrc()) + ".so");
+            if (!fileMatchesEntry(outFile, entry)) {
+                File temp = File.createTempFile("dexkit-", ".so.tmp", outDir);
                 try (InputStream in = zf.getInputStream(entry);
-                     java.io.FileOutputStream out = new java.io.FileOutputStream(outFile)) {
+                     FileOutputStream out = new FileOutputStream(temp)) {
                     byte[] buf = new byte[64 * 1024];
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                if (!fileMatchesEntry(temp, entry)) {
+                    temp.delete();
+                    throw new IOException("DexKit native lib failed CRC verification");
+                }
+                if (!temp.renameTo(outFile)) {
+                    // Another extraction may have completed first. Verify that result before
+                    // discarding our own temp file.
+                    if (!fileMatchesEntry(outFile, entry)) {
+                        temp.delete();
+                        throw new IOException("cannot publish DexKit native lib: " + outFile);
+                    }
+                    temp.delete();
                 }
             }
             System.load(outFile.getAbsolutePath());
@@ -357,6 +378,21 @@ public final class ClassResolver {
         } catch (Throwable t) {
             log.warn("DexKit native lib extraction failed: " + t.getClass().getSimpleName()
                     + ": " + t.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean fileMatchesEntry(File file, ZipEntry entry) {
+        if (file == null || entry == null || !file.isFile() || file.length() != entry.getSize()) {
+            return false;
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            CRC32 crc = new CRC32();
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) crc.update(buf, 0, n);
+            return crc.getValue() == entry.getCrc();
+        } catch (IOException ignored) {
             return false;
         }
     }

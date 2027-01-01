@@ -26,8 +26,8 @@ android {
         applicationId = "com.dtou.nonroot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.5"
+        versionCode = 4
+        versionName = "1.0.6"
         externalNativeBuild {
             ndkBuild {
                 abiFilters("arm64-v8a", "armeabi-v7a", "x86_64")

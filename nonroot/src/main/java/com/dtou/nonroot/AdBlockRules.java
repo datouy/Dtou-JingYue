@@ -291,6 +291,15 @@ public final class AdBlockRules {
 
         if ((bits & (BIT_VIDEO_CDN | BIT_INFRA)) != 0) return false;
         if ((cs.charAt(start) == 't' || cs.charAt(start) == 'T') && isSafeTncRange(cs, start, end)) return false;
+        int exactMeta = tag != 0 ? BUILTIN_FILTER.findExactMeta(cs, start, end) : 0;
+        // Explicit ad endpoints under a business root (for example clue.zijieapi.com)
+        // must still block. The suffix scan may stop at that parent before seeing the full host.
+        if ((exactMeta & BIT_AD_SUFFIX) != 0) return true;
+        // The base list is small and curated (not the broad extended feed). Explicit entries
+        // such as frontier100-toutiao-lf.fqnovel.com are intentional exceptions under an
+        // otherwise protected business root. Video/infra/safe-TNC whitelists already won above.
+        DomainFilter curatedBase = baseFilter;
+        if (curatedBase != null && curatedBase.isBlockedFastRange(cs, start, end)) return true;
 
         if (tag != 0) {
             int firstDot = end;
@@ -336,6 +345,7 @@ public final class AdBlockRules {
         if (host == null || host.isEmpty()) return false;
         String h = normalize(host);
         if (h.isEmpty()) return false;
+        if (classify(h, 0, h.length())) return false;
         if (INFRA_WHITELIST.matchesNormalizedSuffix(h)
                 || VIDEO_CDN_FILTER.matchesNormalizedSuffix(h)
                 || isSafeTncRange(h, 0, h.length())) {

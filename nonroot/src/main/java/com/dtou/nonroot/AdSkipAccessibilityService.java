@@ -70,63 +70,82 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
     private final AtomicBoolean adContainerWorkerQueued = new AtomicBoolean(false);
     private final AtomicBoolean contentScanScheduled = new AtomicBoolean(false);
 
+    private boolean submitIfIdle(AtomicBoolean queued, Runnable task) {
+        if (queued.getAndSet(true)) return false;
+        try {
+            workerExecutor.execute(() -> {
+                try {
+                    task.run();
+                } finally {
+                    queued.set(false);
+                }
+            });
+            return true;
+        } catch (RuntimeException rejected) {
+            queued.set(false);
+            return false;
+        }
+    }
+
+    private void executeOnWorker(Runnable task) {
+        try {
+            workerExecutor.execute(task);
+        } catch (RuntimeException ignored) {
+            // onDestroy may race with an already-posted main-thread callback.
+        }
+    }
+
     private void enqueueSplashGuardWorker(long delayMs) {
         handler.postDelayed(() -> {
             if (!enabled || !splashTracking) return;
-            if (splashWorkerQueued.getAndSet(true)) return;
-            workerExecutor.execute(() -> {
-                try {
-                    runSplashGuard();
-                } finally {
-                    splashWorkerQueued.set(false);
-                }
-            });
+            submitIfIdle(splashWorkerQueued, this::runSplashGuard);
         }, Math.max(0L, delayMs));
     }
 
     // ── 流内 / 倒计时广告状态 ──
-    private final Runnable shortFirstTask = this::runShortFirst;
-    private final Runnable shortVerifyTask = this::runShortVerify;
-    private boolean swipePending;
-    private boolean shortActionInFlight;
-    private int shortRetryCount;
-    private long lastSuccessfulSwipeAt;
-    private long lastAdActionAt;
-    private long countdownEndAtElapsed;
+    // Handler only dispatches; every getRootInActiveWindow()/tree scan stays on the single worker.
+    private final Runnable shortFirstTask = () -> executeOnWorker(this::runShortFirst);
+    private final Runnable shortVerifyTask = () -> executeOnWorker(this::runShortVerify);
+    private volatile boolean swipePending;
+    private volatile boolean shortActionInFlight;
+    private volatile int shortRetryCount;
+    private volatile long lastSuccessfulSwipeAt;
+    private volatile long lastAdActionAt;
+    private volatile long countdownEndAtElapsed;
 
     // ── 窗口与开屏状态（全部只在主线程访问） ──
     private volatile String lastWindowClassName = "";
     private final java.util.concurrent.atomic.AtomicLong windowStateEpoch = new java.util.concurrent.atomic.AtomicLong();
-    private String lastDramaWindowClassName = "";
+    private volatile String lastDramaWindowClassName = "";
     private volatile String lastForegroundPkg = "";
-    private long lastDramaForegroundAt;
-    private long splashCooldownUntil;
+    private volatile long lastDramaForegroundAt;
+    private volatile long splashCooldownUntil;
 
     private volatile boolean splashTracking;
     private volatile boolean splashExplicitClassTriggered;
-    private long splashObserveStartedAt;
-    private long splashEnteredAt;
-    private long splashContentReadyAt;
-    private boolean splashWaitingForContent;
-    private long splashNotReadySince;
-    private long splashPauseStartedAt;
-    private long splashPausedTotalMs;
-    private long splashLastBackAt;
-    private long splashLastSkipAt;
-    private int splashBackSentCount;
+    private volatile long splashObserveStartedAt;
+    private volatile long splashEnteredAt;
+    private volatile long splashContentReadyAt;
+    private volatile boolean splashWaitingForContent;
+    private volatile long splashNotReadySince;
+    private volatile long splashPauseStartedAt;
+    private volatile long splashPausedTotalMs;
+    private volatile long splashLastBackAt;
+    private volatile long splashLastSkipAt;
+    private volatile int splashBackSentCount;
 
-    private boolean adContainerBackPending;
-    private long lastAdContainerBackAt;
-    private String pendingAdContainerClassName = "";
+    private volatile boolean adContainerBackPending;
+    private volatile long lastAdContainerBackAt;
+    private volatile String pendingAdContainerClassName = "";
 
     private volatile boolean rewardActivityActive;
-    private long nextContentScanAt;
-    private long lastScanHadSignalAt;
-    private long lastNonInterruptingEventAt;
+    private volatile long nextContentScanAt;
+    private volatile long lastScanHadSignalAt;
+    private volatile long lastNonInterruptingEventAt;
 
     // ── 外跳状态 ──
-    private long lastExternalReturnAt;
-    private boolean returnPending;
+    private volatile long lastExternalReturnAt;
+    private volatile boolean returnPending;
 
     // ════════════════════════ 生命周期 ════════════════════════
 
@@ -209,6 +228,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
     private void disableInternal() {
         enabled = false;
+        systemSwitchEnabled = false;
         handler.removeCallbacksAndMessages(null);
         contentScanScheduled.set(false);
         shortActionInFlight = false;
@@ -415,7 +435,6 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         splashNotReadySince = 0L;
         splashPauseStartedAt = 0L;
         splashPausedTotalMs = 0L;
-        splashWorkerQueued.set(false);
     }
 
 
@@ -426,8 +445,10 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             nextDelayMs = runSplashGuardOnce();
         } finally {
             splashWorkerQueued.set(false);
-            if (nextDelayMs >= 0L && enabled && splashTracking) {
-                enqueueSplashGuardWorker(nextDelayMs);
+            if (enabled && splashTracking) {
+                // A cancel+new-splash sequence can arrive while the old worker is still
+                // unwinding. Never leave the new generation without a scheduled pass.
+                enqueueSplashGuardWorker(Math.max(0L, nextDelayMs));
             }
         }
     }
@@ -678,14 +699,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
     private final Runnable adContainerBackTask = () -> {
         if (!enabled) return;
-        if (adContainerWorkerQueued.getAndSet(true)) return;
-        workerExecutor.execute(() -> {
-            try {
-                runAdContainerBack();
-            } finally {
-                adContainerWorkerQueued.set(false);
-            }
-        });
+        submitIfIdle(adContainerWorkerQueued, this::runAdContainerBack);
     };
 
     private void runAdContainerBack() {
@@ -735,14 +749,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
             scheduleContentScanAt(nextContentScanAt);
             return;
         }
-        if (contentWorkerQueued.getAndSet(true)) return;
-        workerExecutor.execute(() -> {
-            try {
-                runContentScan();
-            } finally {
-                contentWorkerQueued.set(false);
-            }
-        });
+        submitIfIdle(contentWorkerQueued, this::runContentScan);
     }
 
     private void scheduleCoalescedContentScan(long now) {
@@ -890,7 +897,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
         }
     }
 
-    private final Runnable countdownActionTask = this::runCountdownAction;
+    private final Runnable countdownActionTask = () -> executeOnWorker(this::runCountdownAction);
 
     private void scheduleCountdownAction(int seconds, long now) {
         handler.removeCallbacks(countdownActionTask);
@@ -909,6 +916,9 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
     private void runCountdownAction() {
         if (!enabled || splashTracking || rewardActivityActive || !isForegroundDrama()) return;
+        // A previous worker can still be queued when contentScan cancels the countdown.
+        // Treat that cancellation as authoritative instead of acting on a newer page.
+        if (countdownEndAtElapsed <= 0L) return;
         ScanResult sr = scanPrompts();
         try {
         long now = SystemClock.uptimeMillis();
@@ -961,7 +971,7 @@ public final class AdSkipAccessibilityService extends AccessibilityService {
 
     // ════════════════════════ 外跳返回 ════════════════════════
 
-    private final Runnable returnExternalTask = () -> workerExecutor.execute(() -> {
+    private final Runnable returnExternalTask = () -> executeOnWorker(() -> {
         returnPending = false;
         if (!enabled) return;
         String pkg = currentWindowPackage();
